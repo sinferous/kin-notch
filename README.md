@@ -1,5 +1,7 @@
 # Kin Notch
 
+> **To install:** follow [`AGENTS.md`](AGENTS.md). Install Kin first (private repo `sinferous/kin`).
+
 A small Windows app, part of Kin: a black pill at the top centre of the main screen. It morphs with spring motion and shows:
 
 - **Music:** title, artist, cover, previous / play-pause / next (Windows media sessions).
