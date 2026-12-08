@@ -1,0 +1,3 @@
+# Keep builds light on RAM: the PC runs After Effects and Chrome at the same time.
+[build]
+jobs = 4

@@ -1,0 +1,20 @@
+{
+  "name": "kin-notch",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Kin Notch: a fluid notch at the top of the screen with music, Kin alerts and two eyes.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}
