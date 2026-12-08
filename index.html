@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Kin Notch</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <!-- One pill. Its shape is a clip-path on this element, so the content inside is clipped with it.
+       Every layer is rendered up front and only fades or moves; nothing mounts during motion. -->
+  <div id="pill" class="pill">
+    <div class="layer music" data-layer="music">
+      <div class="row">
+        <div class="cover" id="music-cover"></div>
+        <div class="text">
+          <div class="t1" id="music-title">Nothing playing</div>
+          <div class="t2" id="music-artist">Play something and it shows here</div>
+          <div class="bar"><i id="music-progress"></i></div>
+        </div>
+        <div class="controls idle" id="music-controls">
+          <button class="ctl" data-cmd="previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+          <button class="ctl pp" data-cmd="toggle" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg></button>
+          <button class="ctl" data-cmd="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="layer alert" data-layer="alert">
+      <div class="row">
+        <div class="badge"><svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5-6.7V3a2 2 0 1 0-4 0v1.3A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg></div>
+        <div class="text">
+          <div class="t1" id="alert-title"></div>
+          <div class="t2" id="alert-sub"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="layer agent" data-layer="agent">
+      <div class="row">
+        <span class="dot" id="agent-dot"></span>
+        <div class="t1 small" id="agent-text"></div>
+      </div>
+    </div>
+
+    <div class="layer card" data-layer="card">
+      <div class="row">
+        <div class="cover small" id="card-cover"></div>
+        <div class="text">
+          <div class="t1" id="card-title">Nothing playing</div>
+          <div class="t2" id="card-artist">Play something and it shows here</div>
+        </div>
+      </div>
+      <div class="list" id="card-list">
+        <div class="item empty">No Kin alerts yet</div>
+      </div>
+    </div>
+
+    <!-- Eyes: each has a capsule (open / blink / sleepy), an up-arc (happy) and a down-arc
+         (closed, asleep, wink). All are drawn up front; states only swap opacity. -->
+    <div class="eyes" id="eyes">
+      <div class="eyes-in">
+        <div class="eye"><div class="cap"></div><svg class="arc up" viewBox="0 0 13 8"><path d="M1.5 6.8Q6.5-.5 11.5 6.8"/></svg><svg class="arc down" viewBox="0 0 13 8"><path d="M1.5 1.2Q6.5 8.5 11.5 1.2"/></svg></div>
+        <div class="eye"><div class="cap"></div><svg class="arc up" viewBox="0 0 13 8"><path d="M1.5 6.8Q6.5-.5 11.5 6.8"/></svg><svg class="arc down" viewBox="0 0 13 8"><path d="M1.5 1.2Q6.5 8.5 11.5 1.2"/></svg></div>
+      </div>
+      <span class="blush l"></span><span class="blush r"></span>
+      <span class="zzz">z</span>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

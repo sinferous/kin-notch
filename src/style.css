@@ -1,0 +1,176 @@
+/* Kin Notch, look 1 "Ink": pure black pill, white capsule eyes, cobalt only on active things.
+   Kin palette: cobalt #2A4BD7, lens #8FA3EE, ink #14181F.
+   Smoothness rules: the window never resizes; only clip-path (pill shape), transform and
+   opacity change during motion. Layers are positioned once at start-up. */
+:root {
+  --cobalt: #2a4bd7;
+  --lens: #8fa3ee;
+  --ink-bg: #050608;
+  --text-2: rgba(255, 255, 255, 0.6);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: #fff;
+}
+
+.pill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #121419 0, var(--ink-bg) 40px);
+  will-change: clip-path;
+  contain: strict;
+}
+
+/* ---------- layers ---------- */
+.layer {
+  position: absolute;
+  /* Not 0: an opacity-0 layer is never rasterized, so its first show would stall a frame.
+     0.001 is invisible (rounds to 0 of 255) but keeps the layer drawn ahead. */
+  opacity: 0.001;
+  transform: translateY(-6px) scale(0.98);
+  transform-origin: 50% 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  will-change: opacity, transform;
+}
+.layer.on {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition: opacity 0.22s ease 0.09s, transform 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) 0.06s;
+}
+
+.row { display: flex; align-items: center; gap: 12px; height: 100%; min-width: 0; }
+.text { min-width: 0; flex: 1; }
+.t1 { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1.small { font-size: 13px; }
+.t2 { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+
+.cover {
+  width: 44px; height: 44px; flex: none; border-radius: 11px;
+  background: #1b1e26 center / cover no-repeat;
+}
+.cover.small { width: 38px; height: 38px; border-radius: 10px; }
+
+.bar { height: 3px; width: 110px; border-radius: 3px; background: rgba(255, 255, 255, 0.16); margin-top: 7px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 100%; background: var(--lens); border-radius: 3px; transform: scaleX(0); transform-origin: 0 50%; }
+
+.controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.ctl {
+  width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent;
+  display: grid; place-items: center; cursor: pointer; transition: background 0.15s, transform 0.15s;
+}
+.ctl:hover { background: rgba(255, 255, 255, 0.1); }
+.ctl:active { transform: scale(0.9); }
+.ctl svg { width: 16px; height: 16px; fill: #fff; }
+.ctl.pp { background: #fff; }
+.ctl.pp svg { fill: var(--ink-bg); width: 14px; height: 14px; }
+.controls.idle .ctl { opacity: 0.35; pointer-events: none; }
+
+.badge { width: 34px; height: 34px; flex: none; border-radius: 50%; background: var(--cobalt); display: grid; place-items: center; }
+.badge svg { width: 16px; height: 16px; fill: #fff; }
+
+.dot { position: relative; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--lens); }
+/* The "working" pulse is a ring that only scales and fades (composited). It always exists,
+   hidden under the dot at rest, so starting it never rasterizes anything new. */
+.dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 50%;
+  background: inherit;
+  will-change: transform, opacity;
+}
+/* One ring per .pulse (added on a timer while working), not an endless loop: idle frames cost CPU. */
+.dot.pulse::before { animation: ring 1.2s ease-out; }
+.dot.done { background: #5fd38d; }
+@keyframes ring {
+  0% { transform: scale(1); opacity: 0.6; }
+  80%, 100% { transform: scale(3.2); opacity: 0; }
+}
+
+.card .row { height: 44px; }
+.list { margin-top: 12px; display: grid; gap: 8px; }
+.item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.07); font-size: 13px; }
+.item.empty { color: var(--text-2); justify-content: center; }
+
+/* ---------- eyes ---------- */
+.eyes {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.eyes-in { display: flex; gap: 13px; }
+.eye { position: relative; width: 9px; height: 15px; }
+.cap {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: #fff;
+  transition: opacity 0.14s ease;
+}
+.arc {
+  position: absolute;
+  left: -2px;
+  top: 4px;
+  width: 13px;
+  height: 8px;
+  overflow: visible;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.arc path { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; }
+.eyes.happy .cap, .eyes.asleep .cap, .eye.wink .cap { opacity: 0; }
+.eyes.happy .arc.up, .eyes.asleep .arc.down, .eye.wink .arc.down { opacity: 1; }
+
+
+/* Shy: soft pink cheeks under the eyes. The only colour outside the Ink palette, used only here.
+   Kept at 0.001 when hidden so the first blush never waits on raster. */
+.blush {
+  position: absolute;
+  top: 15px;
+  width: 13px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #ff8fb1, rgba(255, 143, 177, 0));
+  opacity: 0.001;
+  transition: opacity 0.4s ease;
+}
+.blush.l { left: -9px; }
+.blush.r { left: 27px; }
+.eyes.shy .blush { opacity: 0.9; }
+
+.zzz {
+  position: absolute;
+  left: 100%;
+  top: -7px;
+  margin-left: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--lens);
+  opacity: 0;
+}
+.zzz.puff { animation: zzz 1.6s ease-out; }
+@keyframes zzz {
+  0% { opacity: 0; transform: translate(0, 7px) scale(0.7); }
+  30% { opacity: 1; }
+  100% { opacity: 0; transform: translate(7px, -6px) scale(1.1); }
+}
+
+/* Agent line: a short fade when the working word changes (two transitions, no loop). */
+#agent-text { transition: opacity 0.18s ease; }
+#agent-text.swap { opacity: 0; }
