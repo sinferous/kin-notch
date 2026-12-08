@@ -1,0 +1,11 @@
+# Every text file is LF in the repo and in checkouts. Rules below override this line.
+* text=auto eol=lf
+# Windows scripts keep CRLF in checkouts (the repo copy stays LF).
+*.nsh text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+# Images are binary.
+*.png binary
+*.ico binary
+*.icns binary
