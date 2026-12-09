@@ -144,9 +144,21 @@ html, body {
 }
 
 .card .row { height: 44px; }
+
+/* ---------- focus timer ---------- */
+.clock { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
+.layer.focus .clock { width: 100%; text-align: right; }
+.layer.focus.break .clock { color: var(--lens); }
+.focus-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.07); font-size: 13px; }
+.focus-row .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.focus-row .clock { color: var(--text-2); }
+.btn { border: 0; border-radius: 9px; padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; background: var(--lens); color: var(--ink-bg); }
+.btn.quiet { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .list { margin-top: 12px; display: grid; gap: 8px; }
 .item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.07); font-size: 13px; }
 .item.empty { color: var(--text-2); justify-content: center; }
+.item .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .when { flex: none; font-size: 12px; color: var(--text-2); }
 
 /* ---------- eyes ---------- */
 .eyes {

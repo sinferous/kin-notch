@@ -150,6 +150,12 @@ fn media_refresh() {
     media::refresh();
 }
 
+/// The page asks for Kin's link state and last agent line once its listeners are ready.
+#[tauri::command]
+fn kin_refresh(app: tauri::AppHandle) {
+    feed::refresh(&app);
+}
+
 /// A click on a Kin alert: Kin shows the reminders, the meeting, or its window.
 #[tauri::command]
 async fn kin_open(what: String, key: Option<String>) -> Result<(), String> {
@@ -168,6 +174,7 @@ fn main() {
             media_cmd,
             media_refresh,
             kin_open,
+            kin_refresh,
             water_get
         ])
         .setup(move |app| {

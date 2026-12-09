@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { Eyes } from './eyes'
+import { Focus } from './focus'
 import { Music } from './music'
 import { pillRect, SHAPES, type Shape, type State } from './geometry'
 import { Spring } from './spring'
@@ -91,13 +92,18 @@ let hovered = false
 let cardOpen = false
 let alertUntil = 0
 let agent: { text: string; kind: 'working' | 'waiting' | 'done' } | null = null
+// Focus timer (src/focus.ts). Its callbacks run only after a block starts, so after start-up.
+const focus = new Focus(onFocusTick, onFocusEnd)
 
 function decide(): State {
   if (cardOpen) return 'card'
+  // During focus only Kin's waiting line comes through (it needs you); working and finished wait.
+  const focusing = focus.phase !== 'off'
+  const kinShows = agent !== null && (agent.kind === 'waiting' || (agent.kind === 'working' && !focusing))
   // A water reminder waits until clicked; Kin's working or waiting line still takes the notch.
-  const kinBusy = agent !== null && agent.kind !== 'done'
-  if (alertUntil > Date.now() && !(alertWater && kinBusy)) return 'alert'
+  if (alertUntil > Date.now() && !(alertKind === 'water' && kinShows)) return 'alert'
   if (hovered) return 'music'
+  if (focusing) return agent?.kind === 'waiting' ? 'agent' : 'focus'
   if (agent) return 'agent'
   return 'rest'
 }
@@ -135,6 +141,29 @@ function sizeAgent(text: string): void {
   el.style.left = `${r.x + s.padL}px`
   el.style.width = `${s.w - s.padL - s.padR}px`
   if (current !== 'agent') return
+  shape.w.target = s.w
+  eye.x.target = r.x + s.ex
+  void invoke('set_hit_rect', r)
+  kick()
+}
+
+// The alert pill hugs its text too: eyes, bell, the longer of its two lines, then the margin.
+const ALERT_MIN_W = 240
+const ALERT_MAX_W = 420
+function sizeAlert(title: string, sub: string): void {
+  const s = SHAPES.alert
+  measure.font = getComputedStyle(document.getElementById('alert-title')!).font
+  const t1 = measure.measureText(title).width
+  measure.font = getComputedStyle(document.getElementById('alert-sub')!).font
+  const t2 = measure.measureText(sub).width
+  const row = 34 + 12 + Math.ceil(Math.max(t1, t2)) + 2 // bell + gap + text
+  s.w = Math.min(ALERT_MAX_W, Math.max(ALERT_MIN_W, s.padL + row + s.padR))
+  const r = pillRect(s, W)
+  const el = layers.get('alert')!
+  el.style.left = `${r.x + s.padL}px`
+  el.style.width = `${s.w - s.padL - s.padR}px`
+  // One alert straight after another: the pill is already an alert, so spring to the new width.
+  if (current !== 'alert') return
   shape.w.target = s.w
   eye.x.target = r.x + s.ex
   void invoke('set_hit_rect', r)
@@ -179,21 +208,24 @@ function setPointer(over: boolean): void {
 type KinOpen = { what: 'reminders' | 'meeting' | 'app'; key?: string }
 let alertTimer = 0
 let alertOpen: KinOpen | null = null
-/** True while the alert on screen is the water reminder (it stays until clicked). */
-let alertWater = false
+/** What the alert on screen is: a click on water or focus alerts does more than close it. */
+type AlertKind = 'kin' | 'water' | 'focus-done' | 'break-done'
+let alertKind: AlertKind = 'kin'
 /** An alert with this time stays until it is clicked. */
 const STICKY = Number.POSITIVE_INFINITY
 /** Alerts that came while another one showed; each gets its full time after it. */
-const alertQueue: Array<[string, string, number, KinOpen | null, boolean]> = []
-function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null, water = false): void {
+const alertQueue: Array<[string, string, number, KinOpen | null, AlertKind]> = []
+function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null, kind: AlertKind = 'kin'): void {
   if (alertUntil > Date.now()) {
-    alertQueue.push([title, sub, ms, open, water])
+    alertQueue.push([title, sub, ms, open, kind])
     return
   }
   document.getElementById('alert-title')!.textContent = title
   document.getElementById('alert-sub')!.textContent = sub
+  sizeAlert(title, sub)
+  remember(title)
   alertOpen = open
-  alertWater = water
+  alertKind = kind
   alertUntil = Date.now() + ms
   clearTimeout(alertTimer)
   // A sticky alert has no timer (setTimeout would treat Infinity as 0).
@@ -205,10 +237,96 @@ function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null =
 }
 
 function nextAlert(): void {
-  alertWater = false
+  alertKind = 'kin'
   const next = alertQueue.shift()
   if (next) showAlert(...next)
   else apply()
+}
+
+// ---------- card: recent alerts ----------
+// The card lists the last few alerts (Kin reminders, meetings, water) with their time, and its
+// height follows what it holds, so there is no empty black under the list.
+const RECENT_MAX = 3
+const recent: Array<{ title: string; at: Date }> = []
+const cardList = document.getElementById('card-list')!
+const CARD_TOP = 40
+const CARD_BOTTOM = 20
+
+function remember(title: string): void {
+  if (!title) return
+  recent.unshift({ title, at: new Date() })
+  recent.length = Math.min(recent.length, RECENT_MAX)
+  const rows = recent.map(({ title, at }) => {
+    const row = document.createElement('div')
+    row.className = 'item'
+    const what = document.createElement('span')
+    what.className = 'what'
+    what.textContent = title
+    const when = document.createElement('span')
+    when.className = 'when'
+    when.textContent = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    row.append(what, when)
+    return row
+  })
+  cardList.replaceChildren(...rows)
+  sizeCard()
+}
+
+/** The card's height: its content plus the margins, never taller than the window. */
+function sizeCard(): void {
+  const s = SHAPES.card
+  s.h = Math.min(H, CARD_TOP + layers.get('card')!.offsetHeight + CARD_BOTTOM)
+  if (current !== 'card') return
+  shape.h.target = s.h
+  void invoke('set_hit_rect', pillRect(s, W))
+  kick()
+}
+sizeCard()
+
+// ---------- focus timer ----------
+// 25 min focus, then 5 min break. While a block runs the closed notch is the eyes and the time
+// left; each end is a sticky alert, and its click starts the next block. The card starts and stops it.
+const focusTime = document.getElementById('focus-time')!
+const focusLayer = layers.get('focus')!
+const focusWhat = document.getElementById('focus-what')!
+const focusLeft = document.getElementById('focus-left')!
+const focusBtn = document.getElementById('focus-btn') as HTMLButtonElement
+const FOCUS_IDLE_TEXT = focusWhat.textContent ?? ''
+
+function onFocusTick(): void {
+  const on = focus.phase !== 'off'
+  const label = on ? focus.label() : ''
+  focusTime.textContent = label
+  focusLeft.textContent = label
+  focusLayer.classList.toggle('break', focus.phase === 'break')
+  focusWhat.textContent = focus.phase === 'focus' ? 'Focusing' : focus.phase === 'break' ? 'On a break' : FOCUS_IDLE_TEXT
+  focusBtn.textContent = on ? 'Stop' : 'Start focus'
+  focusBtn.classList.toggle('quiet', on)
+  syncThinking()
+  apply()
+}
+
+function onFocusEnd(ended: 'focus' | 'break'): void {
+  if (ended === 'focus') showAlert('Focus done: take 5', 'Click to start your break', STICKY, null, 'focus-done')
+  else showAlert('Break over', 'Click to start the next focus', STICKY, null, 'break-done')
+}
+
+focusBtn.addEventListener('click', (e) => {
+  e.stopPropagation()
+  if (focus.phase !== 'off') {
+    focus.stop()
+    return
+  }
+  // Start, and close the card so the notch shows the timer right away.
+  cardOpen = false
+  hovered = false
+  f.happy()
+  focus.start('focus')
+})
+
+/** The eyes do their working moves only while Kin's working line is on screen. */
+function syncThinking(): void {
+  f.setThinking(agent?.kind === 'working' && focus.phase === 'off')
 }
 
 // The working dot sends out one pulse every 3.6 s (a timer, so no frames run in between).
@@ -285,7 +403,7 @@ function nextWord(): void {
 function setAgent(next: typeof agent): void {
   const was = agent?.kind
   agent = next
-  f.setThinking(next?.kind === 'working')
+  syncThinking()
   if (next?.kind === 'done' && was !== 'done') f.happy()
   if (next?.kind === 'waiting' && was !== 'waiting') {
     f.glance(0, 1, 1200)
@@ -320,13 +438,19 @@ pill.addEventListener('click', (e) => {
     // A click on a Kin alert shows it in Kin (reminders, or the meeting's link).
     if (alertOpen) void invoke('kin_open', { what: alertOpen.what, key: alertOpen.key ?? null })
     // The water reminder: a click means "done"; the next interval starts now.
-    if (alertWater) {
+    if (alertKind === 'water') {
       waterShowing = false
       waterActiveMs = 0
       f.happy()
     }
+    // Focus or break ran out: the click starts the next block.
+    const startNext = alertKind === 'focus-done' ? 'break' : alertKind === 'break-done' ? 'focus' : null
     alertUntil = 0
     clearTimeout(alertTimer)
+    if (startNext) {
+      f.happy()
+      focus.start(startNext)
+    }
     nextAlert()
     return
   }
@@ -380,7 +504,7 @@ function showWater(): void {
   waterShowing = true
   waterActiveMs = 0
   waterLine = pickOther(WATER_LINES, waterLine)
-  showAlert(`💧 ${waterLine}`, pickOther(WATER_SUBS, ''), STICKY, null, true)
+  showAlert(`💧 ${waterLine}`, pickOther(WATER_SUBS, ''), STICKY, null, 'water')
 }
 
 /** Called with each activity report (every 2 s while the notch shows). */
@@ -429,7 +553,7 @@ function kinAgent(d: { state?: string; text?: string }): void {
     setAgent(null)
   }
 }
-void listen<{ event: string; data: string }>('kin', (e) => {
+const kinListen = listen<{ event: string; data: string }>('kin', (e) => {
   let d: Record<string, unknown>
   try {
     d = JSON.parse(e.payload.data)
@@ -445,12 +569,15 @@ void listen<{ event: string; data: string }>('kin', (e) => {
   }
 })
 // Kin closed: its agent line goes too.
-void listen<boolean>('kin-link', (e) => {
+const linkListen = listen<boolean>('kin-link', (e) => {
   if (!e.payload && agent) {
     window.clearTimeout(doneTimer)
     setAgent(null)
   }
 })
+// Kin sends its agent line at connect and then only on change; the feed can connect before this
+// page listens, so ask Rust for the last line once both listeners are ready.
+void Promise.all([kinListen, linkListen]).then(() => invoke('kin_refresh'))
 
 // The window starts asleep and wakes with a stretch each time it is shown.
 void listen('shown', () => window.setTimeout(() => f.wake(), 350))
