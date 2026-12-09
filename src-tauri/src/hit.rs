@@ -121,6 +121,35 @@ pub fn raw_hwnd(win: &WebviewWindow) -> Option<isize> {
     }
 }
 
+/// Cursor position relative to the window, in CSS pixels. None when hidden.
+#[cfg(windows)]
+fn cursor_pos(_win: &WebviewWindow, raw: Option<isize>) -> Option<(f64, f64)> {
+    win32::cursor_in_window(raw?)
+}
+
+/// macOS (and other non-Windows): Tauri's own cursor and window position.
+#[cfg(not(windows))]
+fn cursor_pos(win: &WebviewWindow, _raw: Option<isize>) -> Option<(f64, f64)> {
+    if !win.is_visible().ok()? {
+        return None;
+    }
+    let p = win.cursor_position().ok()?;
+    let o = win.outer_position().ok()?;
+    let scale = win.scale_factor().ok()?.max(1.0);
+    Some(((p.x - o.x as f64) / scale, (p.y - o.y as f64) / scale))
+}
+
+/// Idle time and lock state. Not available on macOS yet: idle 0 s, never locked.
+#[cfg(not(windows))]
+mod win32 {
+    pub fn idle_secs() -> u32 {
+        0
+    }
+    pub fn is_locked() -> bool {
+        false
+    }
+}
+
 /// Turn click-through on or off. The layered fix runs on the UI thread after Tauri's own
 /// style change, so it always sees the final style.
 pub fn set_click_through(win: &WebviewWindow, on: bool) {
@@ -148,7 +177,7 @@ fn look_dir(cx: f64, cy: f64, rect: &Arc<Mutex<HitRect>>) -> (f64, f64) {
 }
 
 pub fn watch_cursor(win: &WebviewWindow, rect: Arc<Mutex<HitRect>>) {
-    let Some(raw) = raw_hwnd(win) else { return };
+    let raw = raw_hwnd(win);
     let win = win.clone();
     thread::Builder::new()
         .name("kin-notch-cursor".into())
@@ -165,7 +194,7 @@ pub fn watch_cursor(win: &WebviewWindow, rect: Arc<Mutex<HitRect>>) {
                 if let Ok(mut l) = LAST.lock() {
                     l.0 = tick;
                 }
-                let Some((cx, cy)) = win32::cursor_in_window(raw) else {
+                let Some((cx, cy)) = cursor_pos(&win, raw) else {
                     continue;
                 };
                 // Eyes follow the cursor: send it only when the look direction (as the page
