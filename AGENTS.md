@@ -63,6 +63,24 @@ Install Rust with `rustup` (https://rustup.rs). The default host on Windows is M
 
 Settings > Apps > Installed apps > Kin Notch > Uninstall. The uninstaller also removes the start-at-login entry.
 
+## Install Kin Notch on Mac (Apple Silicon)
+
+Branch `mac` of `sinferous/kin-notch`. The app is unsigned.
+
+1. Check that GitHub CLI is logged in: `gh auth status`. Actions must be enabled on `sinferous/kin-notch`.
+2. Build the dmg in GitHub Actions (about 10 minutes):
+   `gh workflow run kin-notch-mac-build.yml -R sinferous/kin-notch --ref mac`, then `gh run watch -R sinferous/kin-notch`.
+3. Download it: `gh run download -R sinferous/kin-notch -n Kin-Notch-arm64-dmg -D ~/Downloads/kin-notch-mac`.
+4. Open the dmg and drag "Kin Notch" to Applications.
+5. Ask the user before running this: `xattr -dr com.apple.quarantine "/Applications/Kin Notch.app"`. Or right-click the app > Open > Open.
+6. The first run asks for Automation permission (Spotify, Music, Chrome or Safari). Allow it. For browser music control, turn on "Allow JavaScript from Apple Events" in Chrome, or in Safari's Develop menu.
+
+**Done when:** the notch shows at the top centre, hovering opens it, and a playing track in Spotify, Music or a browser shows up with working play/pause.
+
+**Mac limits (v1):** no previous/next in browser tabs, no cover art, no idle or lock detection for the eyes, no fullscreen auto-hide.
+
+**Uninstall:** drag the app out of Applications. Start at login is a Login Item; remove it in System Settings > General > Login Items.
+
 ## Dev run
 
 `npx tauri dev`. A dev build never registers start at login.

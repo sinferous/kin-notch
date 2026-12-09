@@ -50,7 +50,12 @@ pub fn start(app: AppHandle) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn start(app: AppHandle) {
+    mac::start(app);
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn start(_app: AppHandle) {}
 
 /// Previous, play/pause or next on the current session.
@@ -59,9 +64,176 @@ pub fn control(cmd: &str) -> Result<(), String> {
     win::control(cmd).map_err(|e| e.to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn control(cmd: &str) -> Result<(), String> {
+    mac::control(cmd)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn control(_cmd: &str) -> Result<(), String> {
-    Err("music controls need Windows".into())
+    Err("music controls need Windows or macOS".into())
+}
+
+/// macOS: Spotify and Music through their own scripting, then Chrome or Safari through the
+/// active tab's media element. Polls every 2 s with osascript and emits `media` on change.
+/// Browser control needs "Allow JavaScript from Apple Events" (Chrome) or the same
+/// setting in Safari's Develop menu. Previous/next are not possible in a browser tab.
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::process::Command;
+    use std::sync::mpsc::Receiver;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const POLL: Duration = Duration::from_secs(2);
+
+    /// Shared JXA helpers: the active tab of the first window of Chrome or Safari.
+    const TAB_JS: &str = r#"
+  function browserTab(n) {
+    var se = Application("System Events");
+    if (se.processes.whose({ name: n }).length === 0) return null;
+    var app = Application(n);
+    if (app.windows.length === 0) return null;
+    return { app: app, tab: n === "Safari" ? app.windows[0].currentTab() : app.windows[0].activeTab() };
+  }
+  function tabJs(b, js) {
+    return b.app.name() === "Safari" ? b.app.doJavaScript(js, { in: b.tab }) : b.tab.execute({ javascript: js });
+  }
+"#;
+
+    /// Read script: JSON {none:true} or {none:false, title, artist, playing, pos, dur} (ms).
+    fn read_script() -> String {
+        format!(
+            r#"(function () {{
+  {TAB_JS}
+  var se = Application("System Events");
+  var out = {{ none: true }};
+  ["Spotify", "Music"].forEach(function (n) {{
+    if (!out.none || se.processes.whose({{ name: n }}).length === 0) return;
+    var app = Application(n);
+    var st = app.playerState();
+    if (st === "stopped") return;
+    var t = app.currentTrack;
+    out = {{ none: false, title: t.name(), artist: t.artist(), playing: st === "playing",
+      pos: app.playerPosition() * 1000, dur: n === "Spotify" ? t.duration() : t.duration() * 1000 }};
+  }});
+  ["Google Chrome", "Safari"].forEach(function (n) {{
+    if (!out.none) return;
+    try {{
+      var b = browserTab(n);
+      if (!b) return;
+      var r = tabJs(b, "(function(){{var m=document.querySelector('video,audio');if(!m)return '';return JSON.stringify({{p:!m.paused,pos:m.currentTime*1000,dur:(m.duration||0)*1000,t:document.title}});}})()");
+      if (!r) return;
+      var d = JSON.parse(r);
+      out = {{ none: false, title: d.t, artist: "", playing: d.p, pos: d.pos, dur: d.dur }};
+    }} catch (e) {{}}
+  }});
+  return JSON.stringify(out);
+}})()"#
+        )
+    }
+
+    /// Control script for "previous", "toggle" or "next" (the caller checks the value).
+    fn control_script(cmd: &str) -> String {
+        let (native, web) = match cmd {
+            "previous" => ("previousTrack", "unsupported"),
+            "next" => ("nextTrack", "unsupported"),
+            _ => ("playpause", "toggle"),
+        };
+        format!(
+            r#"(function () {{
+  {TAB_JS}
+  var se = Application("System Events");
+  var done = "";
+  ["Spotify", "Music"].forEach(function (n) {{
+    if (done || se.processes.whose({{ name: n }}).length === 0) return;
+    var app = Application(n);
+    if (app.playerState() === "stopped") return;
+    app[{native:?}]();
+    done = "ok";
+  }});
+  ["Google Chrome", "Safari"].forEach(function (n) {{
+    if (done) return;
+    var b = browserTab(n);
+    if (!b) return;
+    var r = tabJs(b, "(function(){{var m=document.querySelector('video,audio');if(!m)return '';if('{web}'==='unsupported')return 'unsupported';m.paused?m.play():m.pause();return 'ok';}})()");
+    if (r) done = r;
+  }});
+  return done || "none";
+}})()"#
+        )
+    }
+
+    fn osa(script: &str) -> Result<String, String> {
+        let out = Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", script])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    fn now_ms() -> i64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    }
+
+    fn read() -> Result<Media, String> {
+        let text = osa(&read_script())?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        if v["none"].as_bool().unwrap_or(true) {
+            return Ok(Media::default());
+        }
+        Ok(Media {
+            has_session: true,
+            title: v["title"].as_str().unwrap_or("").to_string(),
+            artist: v["artist"].as_str().unwrap_or("").to_string(),
+            playing: v["playing"].as_bool().unwrap_or(false),
+            position_ms: v["pos"].as_f64().unwrap_or(0.0) as i64,
+            duration_ms: v["dur"].as_f64().unwrap_or(0.0) as i64,
+            updated_ms: now_ms(),
+            cover: None,
+        })
+    }
+
+    pub fn start(app: AppHandle) {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let _ = WAKE.set(Mutex::new(tx));
+        let _ = thread::Builder::new().name("kin-notch-media".into()).spawn(move || run(&app, rx));
+    }
+
+    fn run(app: &AppHandle, rx: Receiver<bool>) {
+        let mut last = String::new();
+        let mut beats: u32 = 0;
+        let mut forced = true;
+        loop {
+            let m = read().unwrap_or_else(|e| {
+                eprintln!("kin-notch media: {e}");
+                Media::default()
+            });
+            let key = format!("{}|{}|{}|{}|{}", m.has_session, m.title, m.artist, m.playing, m.duration_ms);
+            beats = beats.wrapping_add(1);
+            // Send on a change, on a refresh request, and every 10 s to resync the position.
+            if forced || key != last || beats % 5 == 0 {
+                let _ = app.emit("media", m);
+                last = key;
+            }
+            forced = matches!(rx.recv_timeout(POLL), Ok(_));
+        }
+    }
+
+    pub fn control(cmd: &str) -> Result<(), String> {
+        let cmd = match cmd {
+            "previous" | "toggle" | "next" => cmd,
+            _ => return Err("unknown music command".into()),
+        };
+        match osa(&control_script(cmd))?.as_str() {
+            "unsupported" => Err("this browser tab cannot skip; play/pause works".into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(windows)]
