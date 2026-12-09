@@ -1,0 +1,55 @@
+name: Kin Notch Mac build
+
+# Manual only. Builds an unsigned Apple Silicon app and packs it as a dmg (run artifact).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kin-notch-mac-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the Mac app (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Add the arm64 Rust target
+        run: |
+          rustup target add aarch64-apple-darwin
+          rustc --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the app bundle (unsigned)
+        run: npx tauri build --bundles app --target aarch64-apple-darwin
+
+      - name: Pack the dmg
+        run: |
+          APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Kin Notch.app"
+          ls -la "$APP"
+          mkdir -p dist
+          hdiutil create -volname "Kin Notch" -srcfolder "$APP" -ov -format UDZO dist/Kin-Notch-arm64.dmg
+          ls -la dist
+
+      - name: Upload the dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kin-Notch-arm64-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
