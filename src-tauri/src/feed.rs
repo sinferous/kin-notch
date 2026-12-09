@@ -6,6 +6,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -27,6 +29,28 @@ struct FeedFile {
 struct KinEvent {
     event: String,
     data: String,
+}
+
+/// Kin sends its agent line once at connect and then only on change. The thread can connect
+/// before the page listens, so the last line and the link state are kept for `refresh`.
+static LINKED: AtomicBool = AtomicBool::new(false);
+static LAST_AGENT: Mutex<Option<KinEvent>> = Mutex::new(None);
+
+fn set_linked(app: &AppHandle, on: bool) {
+    LINKED.store(on, Ordering::SeqCst);
+    if !on {
+        *LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let _ = app.emit("kin-link", on);
+}
+
+/// The page asks for the link state and the last agent line once its listeners are ready.
+pub fn refresh(app: &AppHandle) {
+    let _ = app.emit("kin-link", LINKED.load(Ordering::SeqCst));
+    let last = LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(ev) = last {
+        let _ = app.emit("kin", ev);
+    }
 }
 
 /// Where Kin writes the feed: %LOCALAPPDATA%\Kin on Windows, ~/Library/Application Support/Kin on macOS.
@@ -63,7 +87,7 @@ pub fn start(app: AppHandle) {
             }
             if linked {
                 linked = false;
-                let _ = app.emit("kin-link", false);
+                set_linked(&app, false);
             }
             thread::sleep(RETRY);
         }
@@ -87,7 +111,7 @@ fn listen(app: &AppHandle, mut stream: TcpStream, token: &str, linked: &mut bool
         }
     }
     *linked = true;
-    let _ = app.emit("kin-link", true);
+    set_linked(app, true);
     let (mut event, mut data) = (String::new(), String::new());
     loop {
         line.clear();
@@ -101,7 +125,11 @@ fn listen(app: &AppHandle, mut stream: TcpStream, token: &str, linked: &mut bool
         } else if let Some(v) = l.strip_prefix("data: ") {
             data = v.to_string();
         } else if l.is_empty() && !event.is_empty() {
-            let _ = app.emit("kin", KinEvent { event: std::mem::take(&mut event), data: std::mem::take(&mut data) });
+            let ev = KinEvent { event: std::mem::take(&mut event), data: std::mem::take(&mut data) };
+            if ev.event == "agent" {
+                *LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ev.clone());
+            }
+            let _ = app.emit("kin", ev);
         }
     }
 }
