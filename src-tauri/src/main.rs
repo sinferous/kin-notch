@@ -162,6 +162,9 @@ fn main() {
         .manage(rect.clone())
         .invoke_handler(tauri::generate_handler![set_hit_rect, ready, hit_debug, media_cmd, media_refresh, kin_open])
         .setup(move |app| {
+            // Menu-bar only on macOS: no Dock icon, the notch and tray stay.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let win = app
                 .get_webview_window("notch")
                 .expect("notch window missing from tauri.conf.json");
