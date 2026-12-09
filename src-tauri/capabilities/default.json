@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The notch window: core events only. App commands are allowed by default.",
-  "windows": ["notch"],
+  "windows": ["notch", "water"],
   "permissions": ["core:default"]
 }

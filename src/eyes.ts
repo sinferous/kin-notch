@@ -8,7 +8,7 @@ import { Spring } from './spring'
 type Mood = 'awake' | 'sleepy' | 'asleep'
 
 /** Moves the eyes make while Kin works, picked at random (never the same twice in a row). */
-export const WORK_MOVES = ['ponder', 'read', 'focus', 'roll', 'idea', 'stir'] as const
+export const WORK_MOVES = ['ponder', 'read', 'focus', 'roll', 'idea', 'stir', 'scan', 'mull', 'peek'] as const
 export type WorkMove = (typeof WORK_MOVES)[number]
 
 interface Look {
@@ -275,6 +275,30 @@ export class Eyes {
           this.kick()
         })
         return 1700
+      case 'scan': {
+        // A slow sweep across the work, side to side and back.
+        const xs = [-0.85, -0.4, 0, 0.4, 0.85, 0.4, 0]
+        xs.forEach((x, i) => this.later(i * 420, () => look(x * side, 0.15)))
+        return xs.length * 420 + 200
+      }
+      case 'mull':
+        // Look up and away, half-close, then two slow blinks: thinking it over.
+        look(-0.55 * side, -0.6)
+        for (const o of this.open) o.target = 0.7
+        this.kick()
+        this.later(700, () => this.blink())
+        this.later(1300, () => this.blink())
+        this.later(1900, () => {
+          for (const o of this.open) o.target = OPEN[this.mood]
+          this.kick()
+        })
+        return 2100
+      case 'peek':
+        // Down at the work, a quick look up, then back down.
+        look(0.1 * side, 0.75)
+        this.later(900, () => look(0.3 * side, -0.45))
+        this.later(1350, () => look(0, 0.7))
+        return 2000
     }
   }
 
