@@ -8,7 +8,7 @@ export default defineConfig({
     target: 'es2022',
     outDir: 'dist',
     emptyOutDir: true,
-    // Two pages: the notch, and the small water reminder "Custom…" window.
-    rollupOptions: { input: { main: 'index.html', water: 'water.html' } },
+
+    rollupOptions: { input: { main: 'index.html' } },
   },
 })

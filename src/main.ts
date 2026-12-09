@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { Eyes, type WorkMove } from './eyes'
+import { Eyes } from './eyes'
 import { Music } from './music'
 import { pillRect, SHAPES, type Shape, type State } from './geometry'
 import { Spring } from './spring'
@@ -94,7 +94,9 @@ let agent: { text: string; kind: 'working' | 'waiting' | 'done' } | null = null
 
 function decide(): State {
   if (cardOpen) return 'card'
-  if (alertUntil > Date.now()) return 'alert'
+  // A water reminder waits until clicked; Kin's working or waiting line still takes the notch.
+  const kinBusy = agent !== null && agent.kind !== 'done'
+  if (alertUntil > Date.now() && !(alertWater && kinBusy)) return 'alert'
   if (hovered) return 'music'
   if (agent) return 'agent'
   return 'rest'
@@ -447,79 +449,6 @@ void listen<boolean>('kin-link', (e) => {
   if (!e.payload && agent) {
     window.clearTimeout(doneTimer)
     setAgent(null)
-  }
-})
-
-// Test triggers from the tray's Test menu (used until Kin and music are wired in).
-void listen<string>('debug', (e) => {
-  switch (e.payload) {
-    case 'alert':
-      showAlert('Standup in 5 min', 'Calendar · 11:30')
-      break
-    case 'water':
-      showWater()
-      break
-    case 'agent-working':
-      setAgent({ text: 'Kin is working', kind: 'working' })
-      break
-    case 'agent-waiting':
-      setAgent({ text: 'Kin is waiting for you', kind: 'waiting' })
-      break
-    case 'agent-done':
-      setAgent({ text: 'Kin finished', kind: 'done' })
-      break
-    case 'agent-clear':
-      setAgent(null)
-      break
-    case 'card':
-      cardOpen = !cardOpen
-      apply()
-      break
-    case 'eyes-blink':
-      f.blink()
-      break
-    case 'eyes-wink':
-      f.wink()
-      break
-    case 'eyes-surprised':
-      f.surprise()
-      break
-    case 'eyes-happy':
-      f.happy()
-      break
-    case 'eyes-shy':
-      f.shy()
-      break
-    case 'eyes-glance':
-      f.glance(1, 0.15)
-      break
-    case 'eyes-look-around':
-      f.lookAround(10000)
-      break
-    case 'eyes-thinking':
-      f.setThinking(!f.isThinking())
-      break
-    case 'agent-word':
-      if (agent?.kind === 'working') {
-        window.clearTimeout(wordTimer)
-        nextWord()
-      }
-      break
-    case 'eyes-bob':
-      f.setBob(!f.isBobbing())
-      break
-    case 'eyes-sleepy':
-      f.setMood('sleepy', 10000)
-      break
-    case 'eyes-asleep':
-      f.setMood('asleep', 10000)
-      break
-    case 'eyes-wake':
-      f.wake(15000)
-      break
-    default:
-      // Was above 'eyes-bob' with no break, so every work test also toggled the bob.
-      if (e.payload.startsWith('work-')) f.workOnce(e.payload.slice(5) as WorkMove)
   }
 })
 
