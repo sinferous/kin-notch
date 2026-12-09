@@ -9,6 +9,7 @@ mod feed;
 mod fullscreen;
 mod login;
 mod media;
+mod water;
 
 use std::sync::{Arc, Mutex};
 
@@ -62,8 +63,70 @@ fn ready(window: WebviewWindow) {
     }
 }
 
+/// The tray's water items: Some(minutes) for Off (0) and the presets, None for "Custom…".
+struct WaterMenu(Vec<(Option<u32>, CheckMenuItem<tauri::Wry>)>);
+
+/// Ticks the item that matches `minutes`; "Custom…" shows the value when it is not a preset.
+fn sync_water_menu(app: &tauri::AppHandle, minutes: u32) {
+    let Some(menu) = app.try_state::<WaterMenu>() else { return };
+    let custom = minutes != 0 && !water::PRESETS.contains(&minutes);
+    for (m, item) in &menu.0 {
+        let _ = match m {
+            Some(m) => item.set_checked(*m == minutes),
+            None => {
+                let _ = item.set_text(if custom { format!("Custom… ({minutes} min)") } else { "Custom…".into() });
+                item.set_checked(custom)
+            }
+        };
+    }
+}
+
+/// Saves a new interval, updates the tray ticks and tells the page.
+fn apply_water(app: &tauri::AppHandle, minutes: u32) -> u32 {
+    let minutes = water::save(app, minutes);
+    sync_water_menu(app, minutes);
+    water::announce(app, minutes);
+    minutes
+}
+
+/// Minutes between water reminders (0 = off).
+#[tauri::command]
+fn water_get(app: tauri::AppHandle) -> u32 {
+    water::get(&app)
+}
+
+/// From the Custom window: save, apply and close it.
+#[tauri::command]
+fn water_set(app: tauri::AppHandle, minutes: u32) -> u32 {
+    let m = apply_water(&app, minutes);
+    water::close_custom(&app);
+    m
+}
+
+#[tauri::command]
+fn water_close(app: tauri::AppHandle) {
+    water::close_custom(&app);
+}
+
 fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "Hide notch", true, None::<&str>)?;
+    // Water reminder: presets plus Custom…; ticks follow the saved value.
+    let water_now = water::get(app.handle());
+    let mut water_items: Vec<(Option<u32>, CheckMenuItem<tauri::Wry>)> = Vec::new();
+    for (m, label) in [(0, "Off".to_string())]
+        .into_iter()
+        .chain(water::PRESETS.iter().map(|m| (*m, format!("Every {m} min"))))
+    {
+        let item = CheckMenuItem::with_id(app, format!("water:{m}"), label, true, m == water_now, None::<&str>)?;
+        water_items.push((Some(m), item));
+    }
+    let custom_item = CheckMenuItem::with_id(app, "water:custom", "Custom…", true, false, None::<&str>)?;
+    water_items.push((None, custom_item));
+    let water_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        water_items.iter().map(|(_, i)| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>).collect();
+    let water_menu = Submenu::with_items(app, "Water reminder", true, &water_refs)?;
+    app.manage(WaterMenu(water_items));
+    sync_water_menu(app.handle(), water_now);
     let quit = MenuItem::with_id(app, "quit", "Quit Kin Notch", true, None::<&str>)?;
     let login = CheckMenuItem::with_id(app, "login", "Start at login", true, login::wanted(app.handle()), None::<&str>)?;
     // Test triggers until music and Kin are wired in; each sends a "debug" event to the page.
@@ -79,6 +142,7 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
             &MenuItem::with_id(app, "debug:agent-done", "Agent done", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:agent-clear", "Agent clear", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:agent-word", "Agent: next word", true, None::<&str>)?,
+            &MenuItem::with_id(app, "debug:water", "Water reminder now", true, None::<&str>)?,
         ],
     )?;
     // Every eye behaviour, so each can be checked on its own (step 4).
@@ -101,6 +165,9 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
             &MenuItem::with_id(app, "debug:work-roll", "Work: roll", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:work-idea", "Work: idea", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:work-stir", "Work: stir", true, None::<&str>)?,
+            &MenuItem::with_id(app, "debug:work-scan", "Work: scan", true, None::<&str>)?,
+            &MenuItem::with_id(app, "debug:work-mull", "Work: mull", true, None::<&str>)?,
+            &MenuItem::with_id(app, "debug:work-peek", "Work: peek", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:eyes-bob", "Music bob on / off", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:eyes-sleepy", "Sleepy", true, None::<&str>)?,
             &MenuItem::with_id(app, "debug:eyes-asleep", "Asleep (z)", true, None::<&str>)?,
@@ -108,7 +175,7 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
         ],
     )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&toggle, &login, &test, &eyes, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&toggle, &water_menu, &login, &test, &eyes, &sep, &quit])?;
     let icon = app
         .default_window_icon()
         .cloned()
@@ -127,6 +194,16 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
             }
             "login" => login::set(app, login.is_checked().unwrap_or(true)),
             "quit" => app.exit(0),
+            "water:custom" => {
+                // Clicking toggled the tick; put the ticks back until a value is saved.
+                sync_water_menu(app, water::get(app));
+                water::open_custom(app);
+            }
+            id if id.starts_with("water:") => {
+                if let Ok(m) = id["water:".len()..].parse::<u32>() {
+                    apply_water(app, m);
+                }
+            }
             id => {
                 if let Some(name) = id.strip_prefix("debug:") {
                     let _ = win.emit("debug", name);
@@ -160,7 +237,17 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(rect.clone())
-        .invoke_handler(tauri::generate_handler![set_hit_rect, ready, hit_debug, media_cmd, media_refresh, kin_open])
+        .invoke_handler(tauri::generate_handler![
+            set_hit_rect,
+            ready,
+            hit_debug,
+            media_cmd,
+            media_refresh,
+            kin_open,
+            water_get,
+            water_set,
+            water_close
+        ])
         .setup(move |app| {
             // Menu-bar only on macOS: no Dock icon, the notch and tray stay.
             #[cfg(target_os = "macos")]

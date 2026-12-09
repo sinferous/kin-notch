@@ -177,19 +177,25 @@ function setPointer(over: boolean): void {
 type KinOpen = { what: 'reminders' | 'meeting' | 'app'; key?: string }
 let alertTimer = 0
 let alertOpen: KinOpen | null = null
+/** True while the alert on screen is the water reminder (it stays until clicked). */
+let alertWater = false
+/** An alert with this time stays until it is clicked. */
+const STICKY = Number.POSITIVE_INFINITY
 /** Alerts that came while another one showed; each gets its full time after it. */
-const alertQueue: Array<[string, string, number, KinOpen | null]> = []
-function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null): void {
+const alertQueue: Array<[string, string, number, KinOpen | null, boolean]> = []
+function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null, water = false): void {
   if (alertUntil > Date.now()) {
-    alertQueue.push([title, sub, ms, open])
+    alertQueue.push([title, sub, ms, open, water])
     return
   }
   document.getElementById('alert-title')!.textContent = title
   document.getElementById('alert-sub')!.textContent = sub
   alertOpen = open
+  alertWater = water
   alertUntil = Date.now() + ms
   clearTimeout(alertTimer)
-  alertTimer = window.setTimeout(nextAlert, ms + 10)
+  // A sticky alert has no timer (setTimeout would treat Infinity as 0).
+  if (Number.isFinite(ms)) alertTimer = window.setTimeout(nextAlert, ms + 10)
   apply()
   // Surprised pop, then a look at the alert (it opens to the right of the eyes).
   f.surprise()
@@ -197,17 +203,28 @@ function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null =
 }
 
 function nextAlert(): void {
+  alertWater = false
   const next = alertQueue.shift()
   if (next) showAlert(...next)
   else apply()
 }
 
-// The working dot sends out one ring every 3.6 s (a timer, so no frames run in between).
+// The working dot sends out one pulse every 3.6 s (a timer, so no frames run in between).
+// Each pulse picks one of six styles (style.css p-*), never the same twice in a row.
+const DOT_STYLES = ['ring', 'ripple', 'breathe', 'heart', 'sonar', 'orbit'] as const
+/** Longest style (ripple: 1.1 s plus its 0.32 s delay), with a margin. */
+const DOT_PULSE_MS = 1600
 const agentDot = document.getElementById('agent-dot')!
-agentDot.addEventListener('animationend', () => agentDot.classList.remove('pulse'))
 let ringTimer = 0
+let pulseOffTimer = 0
+let dotStyle = ''
 function ring(): void {
-  agentDot.classList.add('pulse')
+  if (dotStyle) agentDot.classList.remove(`p-${dotStyle}`)
+  dotStyle = pickOther([...DOT_STYLES], dotStyle)
+  agentDot.classList.add('pulse', `p-${dotStyle}`)
+  window.clearTimeout(pulseOffTimer)
+  // Remove .pulse after the style ends (animationend fires once per layer, so a timer is simpler).
+  pulseOffTimer = window.setTimeout(() => agentDot.classList.remove('pulse'), DOT_PULSE_MS)
   ringTimer = window.setTimeout(ring, 3600)
 }
 
@@ -300,6 +317,12 @@ pill.addEventListener('click', (e) => {
   if (current === 'alert') {
     // A click on a Kin alert shows it in Kin (reminders, or the meeting's link).
     if (alertOpen) void invoke('kin_open', { what: alertOpen.what, key: alertOpen.key ?? null })
+    // The water reminder: a click means "done"; the next interval starts now.
+    if (alertWater) {
+      waterShowing = false
+      waterActiveMs = 0
+      f.happy()
+    }
     alertUntil = 0
     clearTimeout(alertTimer)
     nextAlert()
@@ -319,8 +342,71 @@ void listen<[number, number]>('cursor', (e) => {
   f.setCursor(cx - eye.x.value, cy - eye.y.value)
 })
 
+// ---------- Water reminder ----------
+// Every N minutes of time at the PC (not locked, idle under 5 min) the notch asks for a drink.
+// The alert stays until clicked; the click starts the next N minutes. Away resets the count.
+// The interval comes from the tray (Rust keeps it); 0 is off.
+const WATER_AWAY_S = 5 * 60
+const WATER_LINES = [
+  'Time for some water',
+  'Sip break: grab your water',
+  'Hydration check',
+  'Your water misses you',
+  'A glass of water, maybe?',
+  'Drink up: water time',
+  'Quick pause: have some water',
+  'Stay fresh: drink some water',
+  'Water break, then back to it',
+  'Thirsty? Your water is waiting',
+  'Little reminder: hydrate',
+  'One glass of water, please',
+]
+const WATER_SUBS = ['Click when you have had some', 'Click once you have had a sip', 'Click when done']
+let waterMinutes = 30
+let waterActiveMs = 0
+let waterShowing = false
+let waterLastTick = 0
+let waterLine = ''
+
+function pickOther(list: string[], last: string): string {
+  const choices = list.filter((s) => s !== last)
+  return choices[Math.floor(Math.random() * choices.length)]
+}
+
+function showWater(): void {
+  if (waterShowing) return
+  waterShowing = true
+  waterActiveMs = 0
+  waterLine = pickOther(WATER_LINES, waterLine)
+  showAlert(`💧 ${waterLine}`, pickOther(WATER_SUBS, ''), STICKY, null, true)
+}
+
+/** Called with each activity report (every 2 s while the notch shows). */
+function waterTick(idle: number, locked: boolean): void {
+  const now = Date.now()
+  const step = waterLastTick ? Math.min(now - waterLastTick, 10_000) : 0
+  waterLastTick = now
+  if (waterMinutes <= 0 || waterShowing) return
+  if (locked || idle >= WATER_AWAY_S) {
+    // Away: start the count again when the user is back.
+    waterActiveMs = 0
+    return
+  }
+  waterActiveMs += step
+  if (waterActiveMs >= waterMinutes * 60_000) showWater()
+}
+
+void invoke<number>('water_get').then((m) => (waterMinutes = m))
+void listen<number>('water', (e) => {
+  waterMinutes = e.payload
+  waterActiveMs = 0
+})
+
 // Input idle time and lock state, every 2 s.
-void listen<{ idle: number; locked: boolean }>('activity', (e) => f.activity(e.payload.idle, e.payload.locked))
+void listen<{ idle: number; locked: boolean }>('activity', (e) => {
+  f.activity(e.payload.idle, e.payload.locked)
+  waterTick(e.payload.idle, e.payload.locked)
+})
 
 // ---------- Kin ----------
 // Kin's feed (Rust passes each server-sent event on): reminders and meetings, and one agent line.
@@ -370,6 +456,9 @@ void listen<string>('debug', (e) => {
     case 'alert':
       showAlert('Standup in 5 min', 'Calendar · 11:30')
       break
+    case 'water':
+      showWater()
+      break
     case 'agent-working':
       setAgent({ text: 'Kin is working', kind: 'working' })
       break
@@ -416,8 +505,6 @@ void listen<string>('debug', (e) => {
         nextWord()
       }
       break
-    default:
-      if (e.payload.startsWith('work-')) f.workOnce(e.payload.slice(5) as WorkMove)
     case 'eyes-bob':
       f.setBob(!f.isBobbing())
       break
@@ -430,6 +517,9 @@ void listen<string>('debug', (e) => {
     case 'eyes-wake':
       f.wake(15000)
       break
+    default:
+      // Was above 'eyes-bob' with no break, so every work test also toggled the bob.
+      if (e.payload.startsWith('work-')) f.workOnce(e.payload.slice(5) as WorkMove)
   }
 })
 
