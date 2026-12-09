@@ -29,9 +29,21 @@ struct KinEvent {
     data: String,
 }
 
+/// Where Kin writes the feed: %LOCALAPPDATA%\Kin on Windows, ~/Library/Application Support/Kin on macOS.
+fn feed_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        return Some(home.join("Library").join("Application Support").join("Kin").join("notch-feed.json"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Kin").join("notch-feed.json"))
+    }
+}
+
 fn feed_file() -> Option<FeedFile> {
-    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Kin").join("notch-feed.json");
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = std::fs::read_to_string(feed_path()?).ok()?;
     serde_json::from_str(&text).ok()
 }
 
