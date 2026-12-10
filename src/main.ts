@@ -6,32 +6,41 @@ import { Music } from './music'
 import { pillRect, SHAPES, type Shape, type State } from './geometry'
 import { Spring } from './spring'
 
-const W = window.innerWidth
-const H = window.innerHeight
+// The window is fixed at 460 x 240 (tauri.conf.json). At macOS login the page can load before
+// its hidden window has a size, so fall back to that size and lay out again when it changes.
+const WIN_W = 460
+const WIN_H = 240
+let W = window.innerWidth || WIN_W
+let H = window.innerHeight || WIN_H
 
 const pill = document.getElementById('pill') as HTMLDivElement
 const eyes = document.getElementById('eyes') as HTMLDivElement
 const layers = new Map<string, HTMLElement>()
 for (const el of document.querySelectorAll<HTMLElement>('.layer')) layers.set(el.dataset.layer!, el)
 
-// ---------- layout, once at start-up ----------
+// ---------- layout, at start-up (and again if the window size changes) ----------
 // Each layer sits where its state's pill will be; during motion it only fades and moves.
-for (const [name, el] of layers) {
-  const s = SHAPES[name as State]
-  const r = pillRect(s, W)
-  if (name === 'card') {
-    el.style.left = `${r.x + s.padL}px`
-    el.style.top = '40px'
-    el.style.width = `${s.w - s.padL - s.padR}px`
-  } else {
-    el.style.left = `${r.x + s.padL}px`
-    el.style.top = '0px'
-    el.style.width = `${s.w - s.padL - s.padR}px`
-    el.style.height = `${s.h}px`
+function layout(): void {
+  for (const [name, el] of layers) {
+    const s = SHAPES[name as State]
+    const r = pillRect(s, W)
+    if (name === 'card') {
+      el.style.left = `${r.x + s.padL}px`
+      el.style.top = '40px'
+      el.style.width = `${s.w - s.padL - s.padR}px`
+    } else {
+      el.style.left = `${r.x + s.padL}px`
+      el.style.top = '0px'
+      el.style.width = `${s.w - s.padL - s.padR}px`
+      el.style.height = `${s.h}px`
+    }
   }
 }
-const EYES_W = eyes.offsetWidth
-const EYES_H = eyes.offsetHeight
+layout()
+// The eyes' box is fixed by CSS (two 9 px eyes, 13 px apart, 15 px tall); offsetWidth is 0
+// while the window has no size, so never let that put the eyes off-centre.
+const EYES_W = eyes.offsetWidth || 31
+const EYES_H = eyes.offsetHeight || 15
 
 // ---------- springs ----------
 const rest = SHAPES.rest
@@ -65,20 +74,57 @@ function render(): void {
 
 let running = false
 let last = 0
+let frame = 0
+let watchdog = 0
+/** Next frame. WKWebView can hold requestAnimationFrame for a window it thinks is hidden
+ *  (macOS, at login), which froze the eyes nearly shut; then a timer steps the springs. */
+function schedule(): void {
+  frame = requestAnimationFrame(tick)
+  window.clearTimeout(watchdog)
+  watchdog = window.setTimeout(() => {
+    cancelAnimationFrame(frame)
+    tick(performance.now())
+  }, 100)
+}
 function tick(now: number): void {
-  const dt = Math.min((now - last) / 1000, 1 / 30)
+  window.clearTimeout(watchdog)
+  const dt = Math.min(Math.max(0, now - last) / 1000, 1 / 30)
   last = now
   let moving = false
   for (const s of all) if (s.step(dt)) moving = true
   render()
-  if (moving || face?.busy()) requestAnimationFrame(tick)
+  if (moving || face?.busy()) schedule()
   else running = false
 }
 function kick(): void {
   if (running) return
   running = true
   last = performance.now()
-  requestAnimationFrame(tick)
+  schedule()
+}
+
+/** Writes every style again (the caches skip unchanged ones) and restarts the frame loop. */
+function repaint(): void {
+  const w = window.innerWidth || WIN_W
+  const h = window.innerHeight || WIN_H
+  if (w !== W || h !== H) {
+    W = w
+    H = h
+    layout()
+    const s = SHAPES[current]
+    shape.w.value = shape.w.target
+    eye.x.target = current === 'rest' || current === 'card' ? W / 2 : pillRect(s, W).x + s.ex
+    eye.x.value = eye.x.target
+    void invoke('set_hit_rect', pillRect(s, W))
+  }
+  lastClip = ''
+  lastEyes = ''
+  face?.repaint()
+  render()
+  cancelAnimationFrame(frame)
+  window.clearTimeout(watchdog)
+  running = false
+  kick()
 }
 
 face = new Eyes(eyes, kick)
@@ -579,8 +625,13 @@ const linkListen = listen<boolean>('kin-link', (e) => {
 // page listens, so ask Rust for the last line once both listeners are ready.
 void Promise.all([kinListen, linkListen]).then(() => invoke('kin_refresh'))
 
-// The window starts asleep and wakes with a stretch each time it is shown.
-void listen('shown', () => window.setTimeout(() => f.wake(), 350))
+// The window starts asleep and wakes with a stretch each time it is shown. Showing also
+// repaints everything, in case the page was laid out or drawn while the window was hidden.
+void listen('shown', () => {
+  repaint()
+  window.setTimeout(() => f.wake(), 350)
+})
+window.addEventListener('resize', () => repaint())
 
 render()
 void invoke('set_hit_rect', pillRect(rest, W))
