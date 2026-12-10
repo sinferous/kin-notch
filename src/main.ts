@@ -260,16 +260,36 @@ let alertKind: AlertKind = 'kin'
 /** An alert with this time stays until it is clicked. */
 const STICKY = Number.POSITIVE_INFINITY
 /** Alerts that came while another one showed; each gets its full time after it. */
-const alertQueue: Array<[string, string, number, KinOpen | null, AlertKind]> = []
-function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null, kind: AlertKind = 'kin'): void {
+type QueuedAlert = [string, string, number, KinOpen | null, AlertKind, boolean?]
+const alertQueue: QueuedAlert[] = []
+/** The water alert on screen, to put back after a Kin alert that cuts in. */
+let waterAlert: QueuedAlert | null = null
+/** again: an alert shown before (water put back after a Kin alert); not listed in the card twice. */
+function showAlert(
+  title: string,
+  sub: string,
+  ms = 5000,
+  open: KinOpen | null = null,
+  kind: AlertKind = 'kin',
+  again = false,
+): void {
   if (alertUntil > Date.now()) {
-    alertQueue.push([title, sub, ms, open, kind])
-    return
+    // The water reminder waits until clicked, so a Kin alert must not queue behind it: the Kin
+    // alert shows now and the water reminder comes back after it.
+    if (alertKind === 'water' && kind !== 'water' && waterAlert) {
+      const [wt, ws, wms, wopen, wkind] = waterAlert
+      alertQueue.unshift([wt, ws, wms, wopen, wkind, true])
+      alertUntil = 0
+    } else {
+      alertQueue.push([title, sub, ms, open, kind, again])
+      return
+    }
   }
   document.getElementById('alert-title')!.textContent = title
   document.getElementById('alert-sub')!.textContent = sub
   sizeAlert(title, sub)
-  remember(title)
+  if (!again) remember(title)
+  waterAlert = kind === 'water' ? [title, sub, ms, open, kind] : null
   alertOpen = open
   alertKind = kind
   alertUntil = Date.now() + ms
@@ -502,7 +522,9 @@ pill.addEventListener('click', (e) => {
   }
   f.wink()
   cardOpen = true
-  alertUntil = 0
+  // A timed alert ends here. A sticky one (water, focus end) can be on hold behind Kin's line;
+  // it stays, and shows again when the card closes. Clearing it lost the water reminder for good.
+  if (Number.isFinite(alertUntil)) alertUntil = 0
   apply()
 })
 
@@ -516,9 +538,11 @@ void listen<[number, number]>('cursor', (e) => {
 
 // ---------- Water reminder ----------
 // Every N minutes of time at the PC (not locked, idle under 5 min) the notch asks for a drink.
-// The alert stays until clicked; the click starts the next N minutes. Away resets the count.
+// The alert stays until clicked; the click starts the next N minutes. Idle 5-15 min pauses the
+// count; locked or idle 15 min or more (a real break) resets it.
 // The interval comes from the tray (Rust keeps it); 0 is off.
 const WATER_AWAY_S = 5 * 60
+const WATER_BREAK_S = 15 * 60
 const WATER_LINES = [
   'Time for some water',
   'Sip break: grab your water',
@@ -559,11 +583,14 @@ function waterTick(idle: number, locked: boolean): void {
   const step = waterLastTick ? Math.min(now - waterLastTick, 10_000) : 0
   waterLastTick = now
   if (waterMinutes <= 0 || waterShowing) return
-  if (locked || idle >= WATER_AWAY_S) {
-    // Away: start the count again when the user is back.
+  if (locked || idle >= WATER_BREAK_S) {
+    // A real break away from the PC: start the count again when the user is back.
     waterActiveMs = 0
     return
   }
+  // A few minutes without input (reading, a video) only pauses the count. Resetting it there
+  // meant the reminder almost never came.
+  if (idle >= WATER_AWAY_S) return
   waterActiveMs += step
   if (waterActiveMs >= waterMinutes * 60_000) showWater()
 }
