@@ -94,6 +94,12 @@ export class Eyes {
   private lastEye = ['', '']
   private lastCaps = ['', '']
 
+  /** Forget the written styles, so the next render() writes them all again. */
+  repaint(): void {
+    this.lastEye = ['', '']
+    this.lastCaps = ['', '']
+  }
+
   /** Writes styles only when the rounded values change, so tiny spring tails cost no frames. */
   render(): void {
     const tx = (this.lookX.value * LOOK_X_PX).toFixed(1)

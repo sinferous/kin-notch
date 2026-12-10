@@ -55,10 +55,14 @@ pub(crate) fn show_notch(win: &WebviewWindow) {
     let _ = win.emit("shown", ());
 }
 
-/// The page calls this once its first frame is drawn.
+/// The page calls this once its first frame is drawn. If the start-up fallback already showed
+/// the window (a slow page load at macOS login), the page missed that "shown", so send it again:
+/// the page repaints and the eyes wake.
 #[tauri::command]
 fn ready(window: WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) {
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.emit("shown", ());
+    } else {
         show_notch(&window);
     }
 }
