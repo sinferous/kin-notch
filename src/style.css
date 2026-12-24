@@ -145,6 +145,15 @@ html, body {
 
 .card .row { height: 44px; }
 
+/* ---------- voice ---------- */
+/* The last two lines of what the user says: the text hangs from the bottom of its box. */
+.voice .t2 { margin-top: 0; }
+.voice .words { display: flex; flex-direction: column; justify-content: flex-end; max-height: 36px; overflow: hidden; }
+.voice .words[hidden] { display: none; }
+.voice .words p { flex: none; font-size: 14px; font-weight: 600; line-height: 18px; overflow-wrap: anywhere; }
+.voice[data-phase="listening"] .t2, .voice[data-phase="countdown"] .t2 { color: var(--lens); }
+.voice .run { position: absolute; left: 0; right: 0; bottom: 5px; height: 2px; border-radius: 2px; background: var(--lens); transform: scaleX(0); transform-origin: 0 50%; }
+
 /* ---------- focus timer ---------- */
 .clock { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .layer.focus .clock { width: 100%; text-align: right; }

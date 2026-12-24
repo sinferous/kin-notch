@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use tauri::WebviewWindow;
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -20,6 +20,8 @@ const EVERY: Duration = Duration::from_secs(2);
 static USER_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// A fullscreen app runs on the notch's screen.
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// The user talks to Kin with the voice key: the notch shows, whatever the other two say.
+static VOICE: AtomicBool = AtomicBool::new(false);
 
 pub fn user_hidden() -> bool {
     USER_HIDDEN.load(Ordering::Relaxed)
@@ -31,9 +33,19 @@ pub fn set_user_hidden(win: &WebviewWindow, hidden: bool) {
     sync(win);
 }
 
-/// Show or hide the window to match the two flags.
+/// Kin's feed: voice starts or ends.
+pub fn set_voice(app: &AppHandle, on: bool) {
+    if on != VOICE.swap(on, Ordering::Relaxed) {
+        if let Some(win) = app.get_webview_window("notch") {
+            sync(&win);
+        }
+    }
+}
+
+/// Show or hide the window to match the flags.
 fn sync(win: &WebviewWindow) {
-    let want = !USER_HIDDEN.load(Ordering::Relaxed) && !FULLSCREEN.load(Ordering::Relaxed);
+    let want = VOICE.load(Ordering::Relaxed)
+        || (!USER_HIDDEN.load(Ordering::Relaxed) && !FULLSCREEN.load(Ordering::Relaxed));
     let visible = win.is_visible().unwrap_or(true);
     if want && !visible {
         crate::show_notch(win);

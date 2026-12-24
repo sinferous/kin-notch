@@ -5,6 +5,7 @@ import { Focus } from './focus'
 import { Music } from './music'
 import { pillRect, SHAPES, type Shape, type State } from './geometry'
 import { Spring } from './spring'
+import { drawVoice, readVoice, type Voice } from './voice'
 
 // The window is fixed at 460 x 240 (tauri.conf.json). At macOS login the page can load before
 // its hidden window has a size, so fall back to that size and lay out again when it changes.
@@ -138,10 +139,13 @@ let hovered = false
 let cardOpen = false
 let alertUntil = 0
 let agent: { text: string; kind: 'working' | 'waiting' | 'done' } | null = null
+let voice: Voice | null = null
 // Focus timer (src/focus.ts). Its callbacks run only after a block starts, so after start-up.
 const focus = new Focus(onFocusTick, onFocusEnd)
 
 function decide(): State {
+  // The user talks to Kin right now: before everything else.
+  if (voice) return 'voice'
   if (cardOpen) return 'card'
   // During focus only Kin's waiting line comes through (it needs you); working and finished wait.
   const focusing = focus.phase !== 'off'
@@ -214,6 +218,36 @@ function sizeAlert(title: string, sub: string): void {
   eye.x.target = r.x + s.ex
   void invoke('set_hit_rect', r)
   kick()
+}
+
+/** What Kin hears. The pill follows the words; the eyes listen. */
+function setVoice(next: Voice | null): void {
+  const was = voice?.phase
+  if (next && next.phase !== 'listening' && next.phase === was && next.text === voice?.text) return
+  voice = next
+  drawVoice(next, measure)
+  f.setListening(next?.phase === 'listening')
+  if (next?.phase === 'listening' && next.text) f.nod()
+  if (next?.phase === 'sent' && was !== 'sent') f.happy()
+  if (next?.phase === 'cancelled' && was !== 'cancelled') f.blink()
+  if (next) {
+    const s = SHAPES.voice
+    const r = pillRect(s, W)
+    const el = layers.get('voice')!
+    el.style.left = `${r.x + s.padL}px`
+    el.style.width = `${s.w - s.padL - s.padR}px`
+    el.style.height = `${s.h}px`
+    if (current === 'voice') {
+      shape.w.target = s.w
+      shape.h.target = s.h
+      shape.r.target = s.r
+      eye.x.target = r.x + s.ex
+      eye.y.target = s.ey
+      void invoke('set_hit_rect', r)
+      kick()
+    }
+  }
+  apply()
 }
 
 // ---------- inputs ----------
@@ -499,7 +533,7 @@ function setAgent(next: typeof agent): void {
 pill.addEventListener('click', (e) => {
   clearTimeout(shyTimer)
   if ((e.target as HTMLElement).closest('.ctl')) return
-  if (current === 'card') return
+  if (current === 'card' || current === 'voice') return
   if (current === 'alert') {
     // A click on a Kin alert shows it in Kin (reminders, or the meeting's link).
     if (alertOpen) void invoke('kin_open', { what: alertOpen.what, key: alertOpen.key ?? null })
@@ -639,10 +673,13 @@ const kinListen = listen<{ event: string; data: string }>('kin', (e) => {
     showAlert(String(d.title ?? ''), String(d.body ?? ''), KIN_ALERT_MS, open)
   } else if (e.payload.event === 'agent') {
     kinAgent(d)
+  } else if (e.payload.event === 'voice') {
+    setVoice(readVoice(d))
   }
 })
 // Kin closed: its agent line goes too.
 const linkListen = listen<boolean>('kin-link', (e) => {
+  if (!e.payload) setVoice(null)
   if (!e.payload && agent) {
     window.clearTimeout(doneTimer)
     setAgent(null)
