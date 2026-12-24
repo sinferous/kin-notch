@@ -1,6 +1,7 @@
 name: Kin Notch Mac build
 
-# Manual only. Builds an unsigned Apple Silicon app and packs it as a dmg (run artifact).
+# Manual only. Builds an unsigned Apple Silicon app, packs it as a dmg, installs it on the build
+# machine with Kin's install-mac.sh, and checks it (run artifacts: dmg with checksum, pictures).
 on:
   workflow_dispatch:
 
@@ -35,6 +36,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run the Rust tests
+        working-directory: src-tauri
+        run: |
+          mkdir -p ../dist
+          cargo test --target aarch64-apple-darwin
+
       - name: Build the app bundle (unsigned)
         run: npx tauri build --bundles app --target aarch64-apple-darwin
 
@@ -42,14 +49,36 @@ jobs:
         run: |
           APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Kin Notch.app"
           ls -la "$APP"
-          mkdir -p dist
-          hdiutil create -volname "Kin Notch" -srcfolder "$APP" -ov -format UDZO dist/Kin-Notch-arm64.dmg
-          ls -la dist
+          # The seal covers the whole app, so that the installer can check the copy.
+          codesign --force --deep --sign - "$APP"
+          mkdir -p release
+          hdiutil create -volname "Kin Notch" -srcfolder "$APP" -ov -format UDZO release/Kin-Notch-arm64.dmg
+          cd release
+          shasum -a 256 Kin-Notch-arm64.dmg > Kin-Notch-arm64.dmg.sha256
+          ls -la . && cat Kin-Notch-arm64.dmg.sha256
 
       - name: Upload the dmg
         uses: actions/upload-artifact@v4
         with:
           name: Kin-Notch-arm64-dmg
-          path: dist/*.dmg
+          path: release/*
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Install it with Kin's install script
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install-mac.sh" https://raw.githubusercontent.com/sinferous/kin/main/install-mac.sh
+          NOTCH_URL="file://$PWD/release" bash "$RUNNER_TEMP/install-mac.sh" notch
+
+      - name: Check the installed notch
+        timeout-minutes: 5
+        run: node tools/check-mac-notch.mjs mac-check
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kin-Notch-mac-check
+          path: mac-check
+          if-no-files-found: ignore
           retention-days: 7

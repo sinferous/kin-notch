@@ -1,8 +1,8 @@
 # Kin Notch
 
-> **To install:** follow [`AGENTS.md`](AGENTS.md). Install Kin first (private repo `sinferous/kin`).
+> **To install:** follow [`AGENTS.md`](AGENTS.md). On a Mac, one script installs Kin and Kin Notch. On Windows, install Kin first (repo `sinferous/kin`).
 
-A small Windows app, part of Kin: a black pill at the top centre of the main screen. It morphs with spring motion and shows:
+A small app for Windows and Apple Silicon Macs, part of Kin: a black pill at the top centre of the main screen. It morphs with spring motion and shows:
 
 - **Music:** title, artist, cover, previous / play-pause / next (Windows media sessions).
 - **Kin alerts:** reminders and meetings from Kin, a click opens them in Kin.

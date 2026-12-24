@@ -1,8 +1,15 @@
 # Install Kin Notch (start here)
 
-Kin Notch is a small Windows app, part of Kin: a black pill at the top centre of the main screen with music controls, Kin alerts, Kin's agent status and two animated eyes. It is a Tauri 2 app (Rust and TypeScript). See [`README.md`](README.md).
+Kin Notch is a small app for Windows and for Macs with Apple Silicon, part of Kin: a black pill at the top centre of the main screen with music controls, Kin alerts, Kin's agent status, the voice states and two animated eyes. It is a Tauri 2 app (Rust and TypeScript). See [`README.md`](README.md).
 
-**Install Kin first:** private repo `sinferous/kin`, which has its own `AGENTS.md`. The notch reads a local feed that Kin starts. Without Kin running, the notch shows only music.
+- On a **Mac**, one script installs or updates Kin and Kin Notch. Follow "Install or update on a Mac" in https://raw.githubusercontent.com/sinferous/kin/main/AGENTS.md. It builds nothing.
+- On **Windows**, follow the steps below. Install Kin first (repo `sinferous/kin`, which has its own `AGENTS.md`). Without Kin running, the notch shows only music.
+
+**Mac limits:** no previous or next in browser tabs, no cover art, no idle or lock detection for the eyes, and the notch does not hide for fullscreen apps.
+
+**To make a new Mac release** (owner only): `gh workflow run kin-notch-mac-build.yml -R sinferous/kin-notch`. The run builds, installs and checks the notch on a GitHub Mac. Then publish the two files of the artifact `Kin-Notch-arm64-dmg` in a release that is not a pre-release: the script always takes the latest one.
+
+# Install on Windows
 
 ## Rules for the installing agent
 
@@ -62,24 +69,6 @@ Install Rust with `rustup` (https://rustup.rs). The default host on Windows is M
 ## Uninstall
 
 Settings > Apps > Installed apps > Kin Notch > Uninstall. The uninstaller also removes the start-at-login entry.
-
-## Install Kin Notch on Mac (Apple Silicon)
-
-Branch `mac` of `sinferous/kin-notch`. The app is unsigned.
-
-1. Check that GitHub CLI is logged in: `gh auth status`. Actions must be enabled on `sinferous/kin-notch`.
-2. Build the dmg in GitHub Actions (about 10 minutes):
-   `gh workflow run kin-notch-mac-build.yml -R sinferous/kin-notch --ref mac`, then `gh run watch -R sinferous/kin-notch`.
-3. Download it: `gh run download -R sinferous/kin-notch -n Kin-Notch-arm64-dmg -D ~/Downloads/kin-notch-mac`.
-4. Open the dmg and drag "Kin Notch" to Applications.
-5. Ask the user before running this: `xattr -dr com.apple.quarantine "/Applications/Kin Notch.app"`. Or right-click the app > Open > Open.
-6. The first run asks for Automation permission (Spotify, Music, Chrome or Safari). Allow it. For browser music control, turn on "Allow JavaScript from Apple Events" in Chrome, or in Safari's Develop menu.
-
-**Done when:** the notch shows at the top centre, hovering opens it, and a playing track in Spotify, Music or a browser shows up with working play/pause.
-
-**Mac limits (v1):** no previous/next in browser tabs, no cover art, no idle or lock detection for the eyes, no fullscreen auto-hide.
-
-**Uninstall:** drag the app out of Applications. Start at login is a Login Item; remove it in System Settings > General > Login Items.
 
 ## Dev run
 
