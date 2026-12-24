@@ -55,29 +55,26 @@ pub(crate) fn show_notch(win: &WebviewWindow) {
     let _ = win.emit("shown", ());
 }
 
-/// The page calls this once its first frame is drawn.
+/// The page calls this once its first frame is drawn. If the start-up fallback already showed
+/// the window (a slow page load at macOS login), the page missed that "shown", so send it again:
+/// the page repaints and the eyes wake.
 #[tauri::command]
 fn ready(window: WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) {
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.emit("shown", ());
+    } else {
         show_notch(&window);
     }
 }
 
-/// The tray's water items: Some(minutes) for Off (0) and the presets, None for "Custom…".
-struct WaterMenu(Vec<(Option<u32>, CheckMenuItem<tauri::Wry>)>);
+/// The tray's water items: minutes for Off (0) and the presets.
+struct WaterMenu(Vec<(u32, CheckMenuItem<tauri::Wry>)>);
 
-/// Ticks the item that matches `minutes`; "Custom…" shows the value when it is not a preset.
+/// Ticks the item that matches `minutes`.
 fn sync_water_menu(app: &tauri::AppHandle, minutes: u32) {
     let Some(menu) = app.try_state::<WaterMenu>() else { return };
-    let custom = minutes != 0 && !water::PRESETS.contains(&minutes);
     for (m, item) in &menu.0 {
-        let _ = match m {
-            Some(m) => item.set_checked(*m == minutes),
-            None => {
-                let _ = item.set_text(if custom { format!("Custom… ({minutes} min)") } else { "Custom…".into() });
-                item.set_checked(custom)
-            }
-        };
+        let _ = item.set_checked(*m == minutes);
     }
 }
 
@@ -95,33 +92,18 @@ fn water_get(app: tauri::AppHandle) -> u32 {
     water::get(&app)
 }
 
-/// From the Custom window: save, apply and close it.
-#[tauri::command]
-fn water_set(app: tauri::AppHandle, minutes: u32) -> u32 {
-    let m = apply_water(&app, minutes);
-    water::close_custom(&app);
-    m
-}
-
-#[tauri::command]
-fn water_close(app: tauri::AppHandle) {
-    water::close_custom(&app);
-}
-
 fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "Hide notch", true, None::<&str>)?;
-    // Water reminder: presets plus Custom…; ticks follow the saved value.
+    // Water reminder: Off and the presets; the tick follows the saved value.
     let water_now = water::get(app.handle());
-    let mut water_items: Vec<(Option<u32>, CheckMenuItem<tauri::Wry>)> = Vec::new();
+    let mut water_items: Vec<(u32, CheckMenuItem<tauri::Wry>)> = Vec::new();
     for (m, label) in [(0, "Off".to_string())]
         .into_iter()
         .chain(water::PRESETS.iter().map(|m| (*m, format!("Every {m} min"))))
     {
         let item = CheckMenuItem::with_id(app, format!("water:{m}"), label, true, m == water_now, None::<&str>)?;
-        water_items.push((Some(m), item));
+        water_items.push((m, item));
     }
-    let custom_item = CheckMenuItem::with_id(app, "water:custom", "Custom…", true, false, None::<&str>)?;
-    water_items.push((None, custom_item));
     let water_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
         water_items.iter().map(|(_, i)| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>).collect();
     let water_menu = Submenu::with_items(app, "Water reminder", true, &water_refs)?;
@@ -129,53 +111,8 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
     sync_water_menu(app.handle(), water_now);
     let quit = MenuItem::with_id(app, "quit", "Quit Kin Notch", true, None::<&str>)?;
     let login = CheckMenuItem::with_id(app, "login", "Start at login", true, login::wanted(app.handle()), None::<&str>)?;
-    // Test triggers until music and Kin are wired in; each sends a "debug" event to the page.
-    let test = Submenu::with_items(
-        app,
-        "Test",
-        true,
-        &[
-            &MenuItem::with_id(app, "debug:alert", "Alert", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:card", "Open / close card", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:agent-working", "Agent working", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:agent-waiting", "Agent waiting", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:agent-done", "Agent done", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:agent-clear", "Agent clear", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:agent-word", "Agent: next word", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:water", "Water reminder now", true, None::<&str>)?,
-        ],
-    )?;
-    // Every eye behaviour, so each can be checked on its own (step 4).
-    let eyes = Submenu::with_items(
-        app,
-        "Test eyes",
-        true,
-        &[
-            &MenuItem::with_id(app, "debug:eyes-blink", "Blink", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-wink", "Wink", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-surprised", "Surprised", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-happy", "Happy squint", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-shy", "Shy (pink blush)", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-glance", "Glance at alert", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-look-around", "Look around (bored)", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-thinking", "Working moves on / off", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-ponder", "Work: ponder", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-read", "Work: read", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-focus", "Work: focus", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-roll", "Work: roll", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-idea", "Work: idea", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-stir", "Work: stir", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-scan", "Work: scan", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-mull", "Work: mull", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:work-peek", "Work: peek", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-bob", "Music bob on / off", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-sleepy", "Sleepy", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-asleep", "Asleep (z)", true, None::<&str>)?,
-            &MenuItem::with_id(app, "debug:eyes-wake", "Wake up", true, None::<&str>)?,
-        ],
-    )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&toggle, &water_menu, &login, &test, &eyes, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&toggle, &water_menu, &login, &sep, &quit])?;
     let icon = app
         .default_window_icon()
         .cloned()
@@ -194,21 +131,12 @@ fn build_tray(app: &tauri::App, win: WebviewWindow) -> tauri::Result<()> {
             }
             "login" => login::set(app, login.is_checked().unwrap_or(true)),
             "quit" => app.exit(0),
-            "water:custom" => {
-                // Clicking toggled the tick; put the ticks back until a value is saved.
-                sync_water_menu(app, water::get(app));
-                water::open_custom(app);
-            }
             id if id.starts_with("water:") => {
                 if let Ok(m) = id["water:".len()..].parse::<u32>() {
                     apply_water(app, m);
                 }
             }
-            id => {
-                if let Some(name) = id.strip_prefix("debug:") {
-                    let _ = win.emit("debug", name);
-                }
-            }
+            _ => {}
         })
         .build(app)?;
     Ok(())
@@ -224,6 +152,12 @@ async fn media_cmd(cmd: String) -> Result<(), String> {
 #[tauri::command]
 fn media_refresh() {
     media::refresh();
+}
+
+/// The page asks for Kin's link state and last agent line once its listeners are ready.
+#[tauri::command]
+fn kin_refresh(app: tauri::AppHandle) {
+    feed::refresh(&app);
 }
 
 /// A click on a Kin alert: Kin shows the reminders, the meeting, or its window.
@@ -244,9 +178,8 @@ fn main() {
             media_cmd,
             media_refresh,
             kin_open,
-            water_get,
-            water_set,
-            water_close
+            kin_refresh,
+            water_get
         ])
         .setup(move |app| {
             // Menu-bar only on macOS: no Dock icon, the notch and tray stay.

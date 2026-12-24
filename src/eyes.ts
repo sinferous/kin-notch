@@ -57,6 +57,9 @@ export class Eyes {
   private workLook: Look | null = null
   private workMove: WorkMove | null = null
   private workTimers: number[] = []
+  /** The user talks to Kin: wide eyes, straight at them. */
+  private listening = false
+  private lastNod = 0
   private bored = false
   private boredLook: Look | null = null
   private boredTimer = 0
@@ -93,6 +96,12 @@ export class Eyes {
 
   private lastEye = ['', '']
   private lastCaps = ['', '']
+
+  /** Forget the written styles, so the next render() writes them all again. */
+  repaint(): void {
+    this.lastEye = ['', '']
+    this.lastCaps = ['', '']
+  }
 
   /** Writes styles only when the rounded values change, so tiny spring tails cost no frames. */
   render(): void {
@@ -181,7 +190,7 @@ export class Eyes {
       this.bobAmp.target = this.bobbing ? 1 : 0
     }
     for (const o of this.open) o.target = OPEN[this.mood]
-    this.pop.target = 1
+    this.pop.target = this.restPop()
     this.kick()
   }
 
@@ -259,7 +268,7 @@ export class Eyes {
         this.pop.target = 1.16
         this.kick()
         this.later(200, () => {
-          this.pop.target = 1
+          this.pop.target = this.restPop()
           this.kick()
           this.blink()
         })
@@ -333,6 +342,7 @@ export class Eyes {
     let t: Look = this.cursor
     if (this.mood === 'asleep') t = { dx: 0, dy: 0.2 }
     else if (this.glanceAt) t = this.glanceAt
+    else if (this.listening) t = { dx: 0, dy: 0 }
     else if (this.workLook) t = this.workLook
     else if (this.boredLook) t = this.boredLook
     let x = clamp(t.dx, -1, 1)
@@ -348,6 +358,30 @@ export class Eyes {
     this.lookY.target = y
     this.lastSaccade = now
     this.kick()
+  }
+
+  // ---------- listening ----------
+
+  private restPop(): number {
+    return this.listening ? 1.14 : 1
+  }
+
+  /** While the user talks to Kin the eyes are awake, a little bigger, and stay on the user. */
+  setListening(on: boolean): void {
+    if (on === this.listening) return
+    this.listening = on
+    if (on && this.mood !== 'awake') this.wake()
+    this.pop.target = this.restPop()
+    this.aim()
+    this.kick()
+  }
+
+  /** A small nod as words come in, at most every 1.6 s. */
+  nod(): void {
+    const now = performance.now()
+    if (!this.listening || now - this.lastNod < 1600) return
+    this.lastNod = now
+    this.glance(0, 0.6, 180)
   }
 
   // ---------- one-shot expressions ----------
@@ -376,7 +410,7 @@ export class Eyes {
     for (const o of this.open) o.target = 1
     this.kick()
     window.setTimeout(() => {
-      this.pop.target = 1
+      this.pop.target = this.restPop()
       this.kick()
     }, 220)
   }
@@ -389,7 +423,7 @@ export class Eyes {
     this.kick()
     this.happyTimer = window.setTimeout(() => {
       this.root.classList.remove('happy')
-      this.pop.target = 1
+      this.pop.target = this.restPop()
       this.kick()
     }, ms)
   }
@@ -429,7 +463,7 @@ export class Eyes {
     }
     this.kick()
     window.setTimeout(() => {
-      this.pop.target = 1
+      this.pop.target = this.restPop()
       for (const o of this.open) {
         o.stiffness = 1400
         o.damping = 66

@@ -6,6 +6,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -22,11 +24,34 @@ struct FeedFile {
     token: String,
 }
 
-/// One feed event for the page: `alert` or `agent`, with its JSON text.
+/// One feed event for the page: `alert`, `agent` or `voice`, with its JSON text.
 #[derive(Serialize, Clone)]
 struct KinEvent {
     event: String,
     data: String,
+}
+
+/// Kin sends its agent line once at connect and then only on change. The thread can connect
+/// before the page listens, so the last line and the link state are kept for `refresh`.
+static LINKED: AtomicBool = AtomicBool::new(false);
+static LAST_AGENT: Mutex<Option<KinEvent>> = Mutex::new(None);
+
+fn set_linked(app: &AppHandle, on: bool) {
+    LINKED.store(on, Ordering::SeqCst);
+    if !on {
+        *LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::fullscreen::set_voice(app, false);
+    }
+    let _ = app.emit("kin-link", on);
+}
+
+/// The page asks for the link state and the last agent line once its listeners are ready.
+pub fn refresh(app: &AppHandle) {
+    let _ = app.emit("kin-link", LINKED.load(Ordering::SeqCst));
+    let last = LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(ev) = last {
+        let _ = app.emit("kin", ev);
+    }
 }
 
 /// Where Kin writes the feed: %LOCALAPPDATA%\Kin on Windows, ~/Library/Application Support/Kin on macOS.
@@ -63,7 +88,7 @@ pub fn start(app: AppHandle) {
             }
             if linked {
                 linked = false;
-                let _ = app.emit("kin-link", false);
+                set_linked(&app, false);
             }
             thread::sleep(RETRY);
         }
@@ -87,7 +112,7 @@ fn listen(app: &AppHandle, mut stream: TcpStream, token: &str, linked: &mut bool
         }
     }
     *linked = true;
-    let _ = app.emit("kin-link", true);
+    set_linked(app, true);
     let (mut event, mut data) = (String::new(), String::new());
     loop {
         line.clear();
@@ -101,8 +126,38 @@ fn listen(app: &AppHandle, mut stream: TcpStream, token: &str, linked: &mut bool
         } else if let Some(v) = l.strip_prefix("data: ") {
             data = v.to_string();
         } else if l.is_empty() && !event.is_empty() {
-            let _ = app.emit("kin", KinEvent { event: std::mem::take(&mut event), data: std::mem::take(&mut data) });
+            let ev = KinEvent { event: std::mem::take(&mut event), data: std::mem::take(&mut data) };
+            if ev.event == "agent" {
+                *LAST_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ev.clone());
+            }
+            if ev.event == "voice" {
+                // The user talks to Kin: they must see it, also over a fullscreen app.
+                crate::fullscreen::set_voice(app, voice_shows(&ev.data));
+            }
+            let _ = app.emit("kin", ev);
         }
+    }
+}
+
+/// True for every voice state but `idle`.
+fn voice_shows(data: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| v.get("phase").and_then(|p| p.as_str()).map(|p| p != "idle"))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voice_shows;
+
+    #[test]
+    fn voice_shows_until_idle() {
+        assert!(voice_shows(r#"{"phase":"listening","chat":"Site","text":""}"#));
+        assert!(voice_shows(r#"{"phase":"sent"}"#));
+        assert!(!voice_shows(r#"{"phase":"idle"}"#));
+        assert!(!voice_shows("{}"));
+        assert!(!voice_shows("not json"));
     }
 }
 

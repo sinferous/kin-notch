@@ -1,15 +1,15 @@
 // Water reminder: minutes between reminders (0 = off), kept in app_config_dir/water.json.
 // The page counts the time (it knows idle and lock state) and shows the reminder; Rust only
-// keeps the setting, drives the tray ticks and opens the small "Custom" window.
+// keeps the setting and drives the tray ticks.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const DEFAULT: u32 = 30;
 pub const MAX: u32 = 240;
-/// Tray presets (minutes). Anything else counts as "Custom".
+/// Tray presets (minutes).
 pub const PRESETS: [u32; 4] = [15, 30, 45, 60];
 
 #[derive(Serialize, Deserialize)]
@@ -51,27 +51,3 @@ pub fn announce(app: &AppHandle, minutes: u32) {
     }
 }
 
-/// Opens (or focuses) the small window with a minutes box.
-pub fn open_custom(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("water") {
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let _ = WebviewWindowBuilder::new(app, "water", WebviewUrl::App("water.html".into()))
-        .title("Water reminder")
-        .inner_size(320.0, 190.0)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .always_on_top(true)
-        .center()
-        .focused(true)
-        .build();
-}
-
-pub fn close_custom(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("water") {
-        let _ = w.close();
-    }
-}

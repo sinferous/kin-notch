@@ -1,36 +1,47 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { Eyes, type WorkMove } from './eyes'
+import { Eyes } from './eyes'
+import { Focus } from './focus'
 import { Music } from './music'
 import { pillRect, SHAPES, type Shape, type State } from './geometry'
 import { Spring } from './spring'
+import { drawVoice, readVoice, type Voice } from './voice'
 
-const W = window.innerWidth
-const H = window.innerHeight
+// The window is fixed at 460 x 240 (tauri.conf.json). At macOS login the page can load before
+// its hidden window has a size, so fall back to that size and lay out again when it changes.
+const WIN_W = 460
+const WIN_H = 240
+let W = window.innerWidth || WIN_W
+let H = window.innerHeight || WIN_H
 
 const pill = document.getElementById('pill') as HTMLDivElement
 const eyes = document.getElementById('eyes') as HTMLDivElement
 const layers = new Map<string, HTMLElement>()
 for (const el of document.querySelectorAll<HTMLElement>('.layer')) layers.set(el.dataset.layer!, el)
 
-// ---------- layout, once at start-up ----------
+// ---------- layout, at start-up (and again if the window size changes) ----------
 // Each layer sits where its state's pill will be; during motion it only fades and moves.
-for (const [name, el] of layers) {
-  const s = SHAPES[name as State]
-  const r = pillRect(s, W)
-  if (name === 'card') {
-    el.style.left = `${r.x + s.padL}px`
-    el.style.top = '40px'
-    el.style.width = `${s.w - s.padL - s.padR}px`
-  } else {
-    el.style.left = `${r.x + s.padL}px`
-    el.style.top = '0px'
-    el.style.width = `${s.w - s.padL - s.padR}px`
-    el.style.height = `${s.h}px`
+function layout(): void {
+  for (const [name, el] of layers) {
+    const s = SHAPES[name as State]
+    const r = pillRect(s, W)
+    if (name === 'card') {
+      el.style.left = `${r.x + s.padL}px`
+      el.style.top = '40px'
+      el.style.width = `${s.w - s.padL - s.padR}px`
+    } else {
+      el.style.left = `${r.x + s.padL}px`
+      el.style.top = '0px'
+      el.style.width = `${s.w - s.padL - s.padR}px`
+      el.style.height = `${s.h}px`
+    }
   }
 }
-const EYES_W = eyes.offsetWidth
-const EYES_H = eyes.offsetHeight
+layout()
+// The eyes' box is fixed by CSS (two 9 px eyes, 13 px apart, 15 px tall); offsetWidth is 0
+// while the window has no size, so never let that put the eyes off-centre.
+const EYES_W = eyes.offsetWidth || 31
+const EYES_H = eyes.offsetHeight || 15
 
 // ---------- springs ----------
 const rest = SHAPES.rest
@@ -64,20 +75,57 @@ function render(): void {
 
 let running = false
 let last = 0
+let frame = 0
+let watchdog = 0
+/** Next frame. WKWebView can hold requestAnimationFrame for a window it thinks is hidden
+ *  (macOS, at login), which froze the eyes nearly shut; then a timer steps the springs. */
+function schedule(): void {
+  frame = requestAnimationFrame(tick)
+  window.clearTimeout(watchdog)
+  watchdog = window.setTimeout(() => {
+    cancelAnimationFrame(frame)
+    tick(performance.now())
+  }, 100)
+}
 function tick(now: number): void {
-  const dt = Math.min((now - last) / 1000, 1 / 30)
+  window.clearTimeout(watchdog)
+  const dt = Math.min(Math.max(0, now - last) / 1000, 1 / 30)
   last = now
   let moving = false
   for (const s of all) if (s.step(dt)) moving = true
   render()
-  if (moving || face?.busy()) requestAnimationFrame(tick)
+  if (moving || face?.busy()) schedule()
   else running = false
 }
 function kick(): void {
   if (running) return
   running = true
   last = performance.now()
-  requestAnimationFrame(tick)
+  schedule()
+}
+
+/** Writes every style again (the caches skip unchanged ones) and restarts the frame loop. */
+function repaint(): void {
+  const w = window.innerWidth || WIN_W
+  const h = window.innerHeight || WIN_H
+  if (w !== W || h !== H) {
+    W = w
+    H = h
+    layout()
+    const s = SHAPES[current]
+    shape.w.value = shape.w.target
+    eye.x.target = current === 'rest' || current === 'card' ? W / 2 : pillRect(s, W).x + s.ex
+    eye.x.value = eye.x.target
+    void invoke('set_hit_rect', pillRect(s, W))
+  }
+  lastClip = ''
+  lastEyes = ''
+  face?.repaint()
+  render()
+  cancelAnimationFrame(frame)
+  window.clearTimeout(watchdog)
+  running = false
+  kick()
 }
 
 face = new Eyes(eyes, kick)
@@ -91,11 +139,21 @@ let hovered = false
 let cardOpen = false
 let alertUntil = 0
 let agent: { text: string; kind: 'working' | 'waiting' | 'done' } | null = null
+let voice: Voice | null = null
+// Focus timer (src/focus.ts). Its callbacks run only after a block starts, so after start-up.
+const focus = new Focus(onFocusTick, onFocusEnd)
 
 function decide(): State {
+  // The user talks to Kin right now: before everything else.
+  if (voice) return 'voice'
   if (cardOpen) return 'card'
-  if (alertUntil > Date.now()) return 'alert'
+  // During focus only Kin's waiting line comes through (it needs you); working and finished wait.
+  const focusing = focus.phase !== 'off'
+  const kinShows = agent !== null && (agent.kind === 'waiting' || (agent.kind === 'working' && !focusing))
+  // A water reminder waits until clicked; Kin's working or waiting line still takes the notch.
+  if (alertUntil > Date.now() && !(alertKind === 'water' && kinShows)) return 'alert'
   if (hovered) return 'music'
+  if (focusing) return agent?.kind === 'waiting' ? 'agent' : 'focus'
   if (agent) return 'agent'
   return 'rest'
 }
@@ -139,6 +197,59 @@ function sizeAgent(text: string): void {
   kick()
 }
 
+// The alert pill hugs its text too: eyes, bell, the longer of its two lines, then the margin.
+const ALERT_MIN_W = 240
+const ALERT_MAX_W = 420
+function sizeAlert(title: string, sub: string): void {
+  const s = SHAPES.alert
+  measure.font = getComputedStyle(document.getElementById('alert-title')!).font
+  const t1 = measure.measureText(title).width
+  measure.font = getComputedStyle(document.getElementById('alert-sub')!).font
+  const t2 = measure.measureText(sub).width
+  const row = 34 + 12 + Math.ceil(Math.max(t1, t2)) + 2 // bell + gap + text
+  s.w = Math.min(ALERT_MAX_W, Math.max(ALERT_MIN_W, s.padL + row + s.padR))
+  const r = pillRect(s, W)
+  const el = layers.get('alert')!
+  el.style.left = `${r.x + s.padL}px`
+  el.style.width = `${s.w - s.padL - s.padR}px`
+  // One alert straight after another: the pill is already an alert, so spring to the new width.
+  if (current !== 'alert') return
+  shape.w.target = s.w
+  eye.x.target = r.x + s.ex
+  void invoke('set_hit_rect', r)
+  kick()
+}
+
+/** What Kin hears. The pill follows the words; the eyes listen. */
+function setVoice(next: Voice | null): void {
+  const was = voice?.phase
+  if (next && next.phase !== 'listening' && next.phase === was && next.text === voice?.text) return
+  voice = next
+  drawVoice(next, measure)
+  f.setListening(next?.phase === 'listening')
+  if (next?.phase === 'listening' && next.text) f.nod()
+  if (next?.phase === 'sent' && was !== 'sent') f.happy()
+  if (next?.phase === 'cancelled' && was !== 'cancelled') f.blink()
+  if (next) {
+    const s = SHAPES.voice
+    const r = pillRect(s, W)
+    const el = layers.get('voice')!
+    el.style.left = `${r.x + s.padL}px`
+    el.style.width = `${s.w - s.padL - s.padR}px`
+    el.style.height = `${s.h}px`
+    if (current === 'voice') {
+      shape.w.target = s.w
+      shape.h.target = s.h
+      shape.r.target = s.r
+      eye.x.target = r.x + s.ex
+      eye.y.target = s.ey
+      void invoke('set_hit_rect', r)
+      kick()
+    }
+  }
+  apply()
+}
+
 // ---------- inputs ----------
 let hoverTimer = 0
 let leaveTimer = 0
@@ -177,21 +288,44 @@ function setPointer(over: boolean): void {
 type KinOpen = { what: 'reminders' | 'meeting' | 'app'; key?: string }
 let alertTimer = 0
 let alertOpen: KinOpen | null = null
-/** True while the alert on screen is the water reminder (it stays until clicked). */
-let alertWater = false
+/** What the alert on screen is: a click on water or focus alerts does more than close it. */
+type AlertKind = 'kin' | 'water' | 'focus-done' | 'break-done'
+let alertKind: AlertKind = 'kin'
 /** An alert with this time stays until it is clicked. */
 const STICKY = Number.POSITIVE_INFINITY
 /** Alerts that came while another one showed; each gets its full time after it. */
-const alertQueue: Array<[string, string, number, KinOpen | null, boolean]> = []
-function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null = null, water = false): void {
+type QueuedAlert = [string, string, number, KinOpen | null, AlertKind, boolean?]
+const alertQueue: QueuedAlert[] = []
+/** The water alert on screen, to put back after a Kin alert that cuts in. */
+let waterAlert: QueuedAlert | null = null
+/** again: an alert shown before (water put back after a Kin alert); not listed in the card twice. */
+function showAlert(
+  title: string,
+  sub: string,
+  ms = 5000,
+  open: KinOpen | null = null,
+  kind: AlertKind = 'kin',
+  again = false,
+): void {
   if (alertUntil > Date.now()) {
-    alertQueue.push([title, sub, ms, open, water])
-    return
+    // The water reminder waits until clicked, so a Kin alert must not queue behind it: the Kin
+    // alert shows now and the water reminder comes back after it.
+    if (alertKind === 'water' && kind !== 'water' && waterAlert) {
+      const [wt, ws, wms, wopen, wkind] = waterAlert
+      alertQueue.unshift([wt, ws, wms, wopen, wkind, true])
+      alertUntil = 0
+    } else {
+      alertQueue.push([title, sub, ms, open, kind, again])
+      return
+    }
   }
   document.getElementById('alert-title')!.textContent = title
   document.getElementById('alert-sub')!.textContent = sub
+  sizeAlert(title, sub)
+  if (!again) remember(title)
+  waterAlert = kind === 'water' ? [title, sub, ms, open, kind] : null
   alertOpen = open
-  alertWater = water
+  alertKind = kind
   alertUntil = Date.now() + ms
   clearTimeout(alertTimer)
   // A sticky alert has no timer (setTimeout would treat Infinity as 0).
@@ -203,10 +337,96 @@ function showAlert(title: string, sub: string, ms = 5000, open: KinOpen | null =
 }
 
 function nextAlert(): void {
-  alertWater = false
+  alertKind = 'kin'
   const next = alertQueue.shift()
   if (next) showAlert(...next)
   else apply()
+}
+
+// ---------- card: recent alerts ----------
+// The card lists the last few alerts (Kin reminders, meetings, water) with their time, and its
+// height follows what it holds, so there is no empty black under the list.
+const RECENT_MAX = 3
+const recent: Array<{ title: string; at: Date }> = []
+const cardList = document.getElementById('card-list')!
+const CARD_TOP = 40
+const CARD_BOTTOM = 20
+
+function remember(title: string): void {
+  if (!title) return
+  recent.unshift({ title, at: new Date() })
+  recent.length = Math.min(recent.length, RECENT_MAX)
+  const rows = recent.map(({ title, at }) => {
+    const row = document.createElement('div')
+    row.className = 'item'
+    const what = document.createElement('span')
+    what.className = 'what'
+    what.textContent = title
+    const when = document.createElement('span')
+    when.className = 'when'
+    when.textContent = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    row.append(what, when)
+    return row
+  })
+  cardList.replaceChildren(...rows)
+  sizeCard()
+}
+
+/** The card's height: its content plus the margins, never taller than the window. */
+function sizeCard(): void {
+  const s = SHAPES.card
+  s.h = Math.min(H, CARD_TOP + layers.get('card')!.offsetHeight + CARD_BOTTOM)
+  if (current !== 'card') return
+  shape.h.target = s.h
+  void invoke('set_hit_rect', pillRect(s, W))
+  kick()
+}
+sizeCard()
+
+// ---------- focus timer ----------
+// 25 min focus, then 5 min break. While a block runs the closed notch is the eyes and the time
+// left; each end is a sticky alert, and its click starts the next block. The card starts and stops it.
+const focusTime = document.getElementById('focus-time')!
+const focusLayer = layers.get('focus')!
+const focusWhat = document.getElementById('focus-what')!
+const focusLeft = document.getElementById('focus-left')!
+const focusBtn = document.getElementById('focus-btn') as HTMLButtonElement
+const FOCUS_IDLE_TEXT = focusWhat.textContent ?? ''
+
+function onFocusTick(): void {
+  const on = focus.phase !== 'off'
+  const label = on ? focus.label() : ''
+  focusTime.textContent = label
+  focusLeft.textContent = label
+  focusLayer.classList.toggle('break', focus.phase === 'break')
+  focusWhat.textContent = focus.phase === 'focus' ? 'Focusing' : focus.phase === 'break' ? 'On a break' : FOCUS_IDLE_TEXT
+  focusBtn.textContent = on ? 'Stop' : 'Start focus'
+  focusBtn.classList.toggle('quiet', on)
+  syncThinking()
+  apply()
+}
+
+function onFocusEnd(ended: 'focus' | 'break'): void {
+  if (ended === 'focus') showAlert('Focus done: take 5', 'Click to start your break', STICKY, null, 'focus-done')
+  else showAlert('Break over', 'Click to start the next focus', STICKY, null, 'break-done')
+}
+
+focusBtn.addEventListener('click', (e) => {
+  e.stopPropagation()
+  if (focus.phase !== 'off') {
+    focus.stop()
+    return
+  }
+  // Start, and close the card so the notch shows the timer right away.
+  cardOpen = false
+  hovered = false
+  f.happy()
+  focus.start('focus')
+})
+
+/** The eyes do their working moves only while Kin's working line is on screen. */
+function syncThinking(): void {
+  f.setThinking(agent?.kind === 'working' && focus.phase === 'off')
 }
 
 // The working dot sends out one pulse every 3.6 s (a timer, so no frames run in between).
@@ -283,7 +503,7 @@ function nextWord(): void {
 function setAgent(next: typeof agent): void {
   const was = agent?.kind
   agent = next
-  f.setThinking(next?.kind === 'working')
+  syncThinking()
   if (next?.kind === 'done' && was !== 'done') f.happy()
   if (next?.kind === 'waiting' && was !== 'waiting') {
     f.glance(0, 1, 1200)
@@ -313,24 +533,32 @@ function setAgent(next: typeof agent): void {
 pill.addEventListener('click', (e) => {
   clearTimeout(shyTimer)
   if ((e.target as HTMLElement).closest('.ctl')) return
-  if (current === 'card') return
+  if (current === 'card' || current === 'voice') return
   if (current === 'alert') {
     // A click on a Kin alert shows it in Kin (reminders, or the meeting's link).
     if (alertOpen) void invoke('kin_open', { what: alertOpen.what, key: alertOpen.key ?? null })
     // The water reminder: a click means "done"; the next interval starts now.
-    if (alertWater) {
+    if (alertKind === 'water') {
       waterShowing = false
       waterActiveMs = 0
       f.happy()
     }
+    // Focus or break ran out: the click starts the next block.
+    const startNext = alertKind === 'focus-done' ? 'break' : alertKind === 'break-done' ? 'focus' : null
     alertUntil = 0
     clearTimeout(alertTimer)
+    if (startNext) {
+      f.happy()
+      focus.start(startNext)
+    }
     nextAlert()
     return
   }
   f.wink()
   cardOpen = true
-  alertUntil = 0
+  // A timed alert ends here. A sticky one (water, focus end) can be on hold behind Kin's line;
+  // it stays, and shows again when the card closes. Clearing it lost the water reminder for good.
+  if (Number.isFinite(alertUntil)) alertUntil = 0
   apply()
 })
 
@@ -344,9 +572,11 @@ void listen<[number, number]>('cursor', (e) => {
 
 // ---------- Water reminder ----------
 // Every N minutes of time at the PC (not locked, idle under 5 min) the notch asks for a drink.
-// The alert stays until clicked; the click starts the next N minutes. Away resets the count.
+// The alert stays until clicked; the click starts the next N minutes. Idle 5-15 min pauses the
+// count; locked or idle 15 min or more (a real break) resets it.
 // The interval comes from the tray (Rust keeps it); 0 is off.
 const WATER_AWAY_S = 5 * 60
+const WATER_BREAK_S = 15 * 60
 const WATER_LINES = [
   'Time for some water',
   'Sip break: grab your water',
@@ -378,7 +608,7 @@ function showWater(): void {
   waterShowing = true
   waterActiveMs = 0
   waterLine = pickOther(WATER_LINES, waterLine)
-  showAlert(`💧 ${waterLine}`, pickOther(WATER_SUBS, ''), STICKY, null, true)
+  showAlert(`💧 ${waterLine}`, pickOther(WATER_SUBS, ''), STICKY, null, 'water')
 }
 
 /** Called with each activity report (every 2 s while the notch shows). */
@@ -387,11 +617,14 @@ function waterTick(idle: number, locked: boolean): void {
   const step = waterLastTick ? Math.min(now - waterLastTick, 10_000) : 0
   waterLastTick = now
   if (waterMinutes <= 0 || waterShowing) return
-  if (locked || idle >= WATER_AWAY_S) {
-    // Away: start the count again when the user is back.
+  if (locked || idle >= WATER_BREAK_S) {
+    // A real break away from the PC: start the count again when the user is back.
     waterActiveMs = 0
     return
   }
+  // A few minutes without input (reading, a video) only pauses the count. Resetting it there
+  // meant the reminder almost never came.
+  if (idle >= WATER_AWAY_S) return
   waterActiveMs += step
   if (waterActiveMs >= waterMinutes * 60_000) showWater()
 }
@@ -427,7 +660,7 @@ function kinAgent(d: { state?: string; text?: string }): void {
     setAgent(null)
   }
 }
-void listen<{ event: string; data: string }>('kin', (e) => {
+const kinListen = listen<{ event: string; data: string }>('kin', (e) => {
   let d: Record<string, unknown>
   try {
     d = JSON.parse(e.payload.data)
@@ -440,91 +673,29 @@ void listen<{ event: string; data: string }>('kin', (e) => {
     showAlert(String(d.title ?? ''), String(d.body ?? ''), KIN_ALERT_MS, open)
   } else if (e.payload.event === 'agent') {
     kinAgent(d)
+  } else if (e.payload.event === 'voice') {
+    setVoice(readVoice(d))
   }
 })
 // Kin closed: its agent line goes too.
-void listen<boolean>('kin-link', (e) => {
+const linkListen = listen<boolean>('kin-link', (e) => {
+  if (!e.payload) setVoice(null)
   if (!e.payload && agent) {
     window.clearTimeout(doneTimer)
     setAgent(null)
   }
 })
+// Kin sends its agent line at connect and then only on change; the feed can connect before this
+// page listens, so ask Rust for the last line once both listeners are ready.
+void Promise.all([kinListen, linkListen]).then(() => invoke('kin_refresh'))
 
-// Test triggers from the tray's Test menu (used until Kin and music are wired in).
-void listen<string>('debug', (e) => {
-  switch (e.payload) {
-    case 'alert':
-      showAlert('Standup in 5 min', 'Calendar · 11:30')
-      break
-    case 'water':
-      showWater()
-      break
-    case 'agent-working':
-      setAgent({ text: 'Kin is working', kind: 'working' })
-      break
-    case 'agent-waiting':
-      setAgent({ text: 'Kin is waiting for you', kind: 'waiting' })
-      break
-    case 'agent-done':
-      setAgent({ text: 'Kin finished', kind: 'done' })
-      break
-    case 'agent-clear':
-      setAgent(null)
-      break
-    case 'card':
-      cardOpen = !cardOpen
-      apply()
-      break
-    case 'eyes-blink':
-      f.blink()
-      break
-    case 'eyes-wink':
-      f.wink()
-      break
-    case 'eyes-surprised':
-      f.surprise()
-      break
-    case 'eyes-happy':
-      f.happy()
-      break
-    case 'eyes-shy':
-      f.shy()
-      break
-    case 'eyes-glance':
-      f.glance(1, 0.15)
-      break
-    case 'eyes-look-around':
-      f.lookAround(10000)
-      break
-    case 'eyes-thinking':
-      f.setThinking(!f.isThinking())
-      break
-    case 'agent-word':
-      if (agent?.kind === 'working') {
-        window.clearTimeout(wordTimer)
-        nextWord()
-      }
-      break
-    case 'eyes-bob':
-      f.setBob(!f.isBobbing())
-      break
-    case 'eyes-sleepy':
-      f.setMood('sleepy', 10000)
-      break
-    case 'eyes-asleep':
-      f.setMood('asleep', 10000)
-      break
-    case 'eyes-wake':
-      f.wake(15000)
-      break
-    default:
-      // Was above 'eyes-bob' with no break, so every work test also toggled the bob.
-      if (e.payload.startsWith('work-')) f.workOnce(e.payload.slice(5) as WorkMove)
-  }
+// The window starts asleep and wakes with a stretch each time it is shown. Showing also
+// repaints everything, in case the page was laid out or drawn while the window was hidden.
+void listen('shown', () => {
+  repaint()
+  window.setTimeout(() => f.wake(), 350)
 })
-
-// The window starts asleep and wakes with a stretch each time it is shown.
-void listen('shown', () => window.setTimeout(() => f.wake(), 350))
+window.addEventListener('resize', () => repaint())
 
 render()
 void invoke('set_hit_rect', pillRect(rest, W))
